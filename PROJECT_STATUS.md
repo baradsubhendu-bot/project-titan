@@ -33,4 +33,5 @@ Last updated: 2026-12-31
 - [x] Release docs (`output/docs/` + `output/apk/README.md`)
 - [x] Static checks (`XML`: 0 errors, `aapt2 compile`: OK, Kotlin lexer check: 37 files / 0 errors, 14 modules / 0 missing)
 - [x] **Real installable APK built on-device!** (`titan-apk/` → `output/apk/ProjectTitan-1.0.0-debug.apk`, 61 KB, `com.titan.assistant.lite`, `apksigner` verified, `resources.arsc` 4-byte aligned, SHA-256 `88868acc6e68bf7e025dd5332bbb748c0fc9818e07e697a23feb894d762689b5`)
-- [ ] Full 14-module Jetpack Compose cloud CI build (optional — push to GitHub to run `.github/workflows/build-apk.yml`) & real-device feature testing
+- [x] **Full 14-module Gradle + Kotlin 2.1 + Jetpack Compose + Material 3 + Hilt + Room + KSP build SUCCEEDED on GitHub Actions!** (run `52996323440`, 13/13 unit tests passed, `output/apk/compose/app-debug.apk` 71 MB v2-signed, `app-release-unsigned.apk` 3.9 MB, `app-release.aab` 4.4 MB)
+- [ ] Real-device runtime testing (mic, Odia/Hindi TTS, CameraX capture, AccessibilityService, NotificationListenerService, BiometricPrompt, Tailscale PC link)

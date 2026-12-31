@@ -1,7 +1,9 @@
 package com.titan.assistant.ui.screens
 
 import android.app.ActivityManager
+import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,7 +48,7 @@ fun ModelManagerScreen() {
     val totalRamGb = memInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
     val freeStorageGb = context.filesDir.usableSpace / (1024.0 * 1024.0 * 1024.0)
 
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("Offline Model Manager", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
             Text("Device: ${"%.1f".format(totalRamGb)} GB RAM · ${"%.1f".format(freeStorageGb)} GB free storage", color = TitanColors.TextSecondary)
@@ -63,20 +67,35 @@ fun ModelManagerScreen() {
 
 @Composable
 fun IntegrationsScreen(vm: TitanViewModel) {
+    val context = LocalContext.current
     val providers = remember { vm.availableProviders() }
     val prefs by vm.preferences.collectAsState()
+    val discovered by vm.discoveredModels.collectAsState()
+    val testStatus by vm.keyTestStatus.collectAsState()
     var keyDraft by remember { mutableStateOf("") }
     var selectedId by remember { mutableStateOf(prefs.activeProviderId) }
 
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("AI Providers & Keys", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
-            Text("Keys are encrypted with Android Keystore AES-256-GCM and never leave their own service.", color = TitanColors.TextSecondary)
+            Text("Keys are encrypted in hardware-backed Android Keystore (AES-256-GCM).", color = TitanColors.TextSecondary)
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Text("Allow Paid API Providers", style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = prefs.paidProvidersAllowed, onCheckedChange = { vm.setPaidAllowed(it) })
+            }
+        }
+        if (testStatus.isNotBlank()) {
+            item { Text(testStatus, color = TitanColors.CyanGlow, style = MaterialTheme.typography.bodyMedium) }
+        }
+        if (discovered.isNotEmpty()) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    discovered.forEach { modelId ->
+                        AssistChip(onClick = { vm.selectModel(selectedId, modelId) }, label = { Text(modelId) })
+                    }
+                }
             }
         }
         items(providers, key = { it.id }) { spec ->
@@ -93,16 +112,27 @@ fun IntegrationsScreen(vm: TitanViewModel) {
                         OutlinedTextField(
                             value = keyDraft,
                             onValueChange = { keyDraft = it },
-                            label = { Text("Paste API key") },
+                            label = { Text("API Key") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Button(onClick = { vm.saveProviderKey(spec, keyDraft); keyDraft = "" }) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                keyDraft = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                            }) { Text("Paste") }
+                            if (spec.keyHelpUrl.isNotBlank()) {
+                                OutlinedButton(onClick = { vm.openBrowser(spec.keyHelpUrl) }) { Text("Get Key") }
+                            }
+                            Button(onClick = { vm.testAndFetchModels(spec, keyDraft) }) { Text("Test") }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Button(onClick = { vm.saveProviderKey(spec, keyDraft); keyDraft = "" }, modifier = Modifier.fillMaxWidth()) {
                             Text("Encrypt & Save Key")
                         }
                     } else {
-                        OutlinedButton(onClick = { selectedId = spec.id }) { Text("Configure Key") }
+                        OutlinedButton(onClick = { selectedId = spec.id }) { Text("Configure ${spec.displayName}") }
                     }
                 }
             }
@@ -113,16 +143,15 @@ fun IntegrationsScreen(vm: TitanViewModel) {
 @Composable
 fun PcConnectionScreen(vm: TitanViewModel) {
     val devices by vm.pairedDevices.collectAsState()
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("PC + Android Companion", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
             GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text("How to Pair Securely", style = MaterialTheme.typography.titleMedium)
+                Text("How to Pair Over Tailscale", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "1. Install Tailscale on your PC and phone (same private account).\n" +
-                        "2. On your PC companion, open Pair Phone to show a QR code.\n" +
-                        "3. Only HTTPS or private 100.x.x.x Tailscale addresses are permitted.\n" +
-                        "4. If the PC goes offline, Titan automatically returns to standalone Android mode.",
+                        "2. Only HTTPS or private 100.x.x.x Tailscale addresses are allowed.\n" +
+                        "3. If your PC goes offline, Titan automatically stays in standalone Android mode.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TitanColors.TextSecondary,
                 )
@@ -139,17 +168,17 @@ fun PcConnectionScreen(vm: TitanViewModel) {
 
 @Composable
 fun ActivityHistoryScreen(vm: TitanViewModel) {
-    val entries by vm.auditEntries.collectAsState()
+    val savedAudit by vm.persistentAudit.collectAsState()
     var integrityMsg by remember { mutableStateOf<String?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Activity Audit Ledger", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
-        Button(onClick = { integrityMsg = vm.verifyLedgerIntegrity() }) { Text("Verify SHA-256 Hash Chain") }
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Activity Audit Ledger (Room)", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
+        Button(onClick = { integrityMsg = vm.verifyLedgerIntegrity() }) { Text("Verify SHA-256 Chain") }
         integrityMsg?.let { Text(it, color = TitanColors.EmeraldOk) }
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(entries, key = { it.seq }) { e ->
+            items(savedAudit, key = { it.seq }) { e ->
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("#${e.seq} · ${e.phase.uppercase()} · ${e.capabilityId}", style = MaterialTheme.typography.titleMedium)
+                    Text("#${e.seq} · ${e.phase} · ${e.capabilityId}", style = MaterialTheme.typography.titleMedium)
                     Text(e.summary, style = MaterialTheme.typography.bodyMedium)
                     Text("hash: ${e.hash.take(16)}…", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
                 }
@@ -163,7 +192,7 @@ fun SecurityCenterScreen(vm: TitanViewModel) {
     val stopped by vm.emergencyStopped.collectAsState()
     val approvals by vm.pendingApprovals.collectAsState()
 
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("TITAN GUARD Security Center", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
             GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -179,9 +208,7 @@ fun SecurityCenterScreen(vm: TitanViewModel) {
                 }
             }
         }
-        item {
-            Text("Pending Approvals (${approvals.size})", style = MaterialTheme.typography.titleMedium)
-        }
+        item { Text("Pending Approvals (${approvals.size})", style = MaterialTheme.typography.titleMedium) }
         items(approvals, key = { it.id }) { a ->
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Text(a.summary, style = MaterialTheme.typography.titleMedium)
@@ -199,8 +226,7 @@ fun SecurityCenterScreen(vm: TitanViewModel) {
 @Composable
 fun SettingsScreen(vm: TitanViewModel) {
     val prefs by vm.preferences.collectAsState()
-
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text("Settings", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow) }
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {

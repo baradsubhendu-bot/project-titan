@@ -126,7 +126,7 @@ fun TitanAppRoot(vm: TitanViewModel) {
             composable("chat") { ChatScreen(vm) }
             composable("voice") { VoiceScreen(vm) }
             composable("pilot") { PilotScreen(vm) }
-            composable("vision") { VisionScreen() }
+            composable("vision") { VisionScreen(vm) }
             composable("memory") { MemoryScreen(vm) }
             composable("planner") { PlannerScreen(vm) }
             composable("tasks") { TasksScreen(vm) }

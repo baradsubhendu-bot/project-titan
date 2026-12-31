@@ -10,6 +10,7 @@ import com.titan.core.planner.ReminderScheduler
 import com.titan.core.research.ResearchEngine
 import com.titan.core.security.GuardEngine
 import com.titan.core.security.KeystoreVault
+import com.titan.core.voice.GeminiLiveEngine
 import com.titan.core.voice.TitanVoiceEngine
 import dagger.Module
 import dagger.Provides
@@ -38,6 +39,9 @@ object AppModule {
 
     @Provides @Singleton
     fun provideVoiceEngine(@ApplicationContext context: Context): TitanVoiceEngine = TitanVoiceEngine(context)
+
+    @Provides @Singleton
+    fun provideGeminiLiveEngine(): GeminiLiveEngine = GeminiLiveEngine()
 
     @Provides @Singleton
     fun provideMemoryRepo(db: TitanDatabase): TitanMemoryRepository = TitanMemoryRepository(db.memoryDao())

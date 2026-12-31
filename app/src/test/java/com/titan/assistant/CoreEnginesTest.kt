@@ -65,4 +65,13 @@ class CoreEnginesTest {
         val ok = CompanionPairingParser.parseQrJson("""{"url":"http://100.64.0.12:8000","token":"1234567890abcdef","name":"Home PC"}""")
         assertTrue(ok is TitanResult.Success)
     }
+
+    @Test
+    fun whenParserUnderstandsEnglishAndHinglish() {
+        val now = 1_700_000_000_000L
+        val rel = com.titan.core.planner.WhenParser.parse("remind me in 20 minutes to stretch", now)
+        assertTrue(rel != null && rel.epochMs > now)
+        val kal = com.titan.core.planner.WhenParser.parse("study math kal 5 baje", now)
+        assertTrue(kal != null && kal.hasExplicitTime)
+    }
 }

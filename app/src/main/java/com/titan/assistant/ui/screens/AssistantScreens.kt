@@ -1,5 +1,9 @@
 package com.titan.assistant.ui.screens
 
+import android.graphics.Bitmap
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,14 +32,17 @@ import com.titan.assistant.ui.components.GlassCard
 import com.titan.assistant.ui.components.TitanOrb
 import com.titan.assistant.ui.theme.TitanColors
 import com.titan.assistant.viewmodel.TitanViewModel
+import com.titan.core.pilot.PilotAccessibilityService
 import com.titan.core.vision.VisionTask
+import com.titan.core.voice.VoiceState
+import java.io.ByteArrayOutputStream
 
 @Composable
 fun ChatScreen(vm: TitanViewModel) {
     val messages by vm.chatMessages.collectAsState()
     var input by remember { mutableStateOf("") }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
         Text("AI Chat", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
         Spacer(Modifier.height(8.dp))
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -56,57 +63,68 @@ fun ChatScreen(vm: TitanViewModel) {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text("Ask anything or say 'battery', 'plan my day'...") },
+                placeholder = { Text("battery, torch on, kal 5 baje remind me, weather in Pune…") },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
             )
-            Button(onClick = {
-                vm.sendUserMessage(input)
-                input = ""
-            }) { Text("Send") }
+            Button(onClick = { vm.sendUserMessage(input); input = "" }) { Text("Send") }
         }
     }
 }
 
 @Composable
 fun VoiceScreen(vm: TitanViewModel) {
-    val state by vm.voiceState.collectAsState()
+    val stdState by vm.voiceState.collectAsState()
+    val liveState by vm.liveState.collectAsState()
+    val stdRms by vm.voiceRms.collectAsState()
+    val liveRms by vm.liveRms.collectAsState()
+    val liveText by vm.liveTranscript.collectAsState()
     val stopped by vm.emergencyStopped.collectAsState()
     val partial by vm.voiceEngine.partialText.collectAsState()
     val prefs by vm.preferences.collectAsState()
 
+    val effectiveState = if (liveState != VoiceState.IDLE) liveState else stdState
+    val effectiveRms = if (liveState != VoiceState.IDLE) liveRms else stdRms
+    val orbSize = (195 + (effectiveRms * 26)).dp
+
     Column(
-        modifier = Modifier.fillMaxSize().padding(20.dp),
+        modifier = Modifier.fillMaxSize().padding(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Voice Assistant", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
-        Text("Language: ${prefs.voiceLanguage} · Speed: ${prefs.voiceSpeechRate}x", color = TitanColors.TextSecondary)
-        TitanOrb(state = state, emergencyStopped = stopped, size = 200.dp)
+        Text("Voice + Gemini Live", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
+        Text("Locale: ${prefs.voiceLanguage} · Speed: ${prefs.voiceSpeechRate}x", color = TitanColors.TextSecondary)
+        TitanOrb(state = effectiveState, emergencyStopped = stopped, size = orbSize)
         Text(
-            partial.ifBlank { "State: ${state.name}. Microphone only listens when you tap Listen." },
+            liveText.ifBlank { partial.ifBlank { "State: ${effectiveState.name}. Mic opens only when you tap Listen or Gemini Live." } },
             style = MaterialTheme.typography.bodyMedium,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = {
                 vm.voiceEngine.startListening(
                     localeTag = prefs.voiceLanguage,
                     onResult = { spoken -> vm.sendUserMessage(spoken, speakReply = true) },
-                    onError = { /* status shown via state */ },
+                    onError = { /* reflected in state */ },
                 )
-            }) { Text("Listen") }
+            }) { Text("Tap Listen") }
             OutlinedButton(onClick = {
                 vm.voiceEngine.stopListening()
                 vm.voiceEngine.stopSpeaking()
-            }) { Text("Stop / Interrupt") }
+                vm.stopGeminiLive()
+            }) { Text("Interrupt / Stop") }
         }
         GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Text("Voice Privacy & Wake Word Note", style = MaterialTheme.typography.titleMedium)
+            Text("Real-Time Gemini Live (WebSocket)", style = MaterialTheme.typography.titleMedium, color = TitanColors.CyanGlow)
             Text(
-                "Titan never records secretly. Supports English, Hindi, Hinglish, and Odia where your Android speech engine and AI provider support them. Always-on wake word depends on device & Android foreground-service rules.",
+                "Bidirectional 16 kHz PCM mic (with echo cancellation) + 24 kHz natural audio playback & instant barge-in interrupt. Needs your Gemini key in AI Keys.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TitanColors.TextSecondary,
             )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.startGeminiLive() }) { Text("Start Gemini Live") }
+                OutlinedButton(onClick = { vm.stopGeminiLive() }) { Text("End Live") }
+            }
         }
     }
 }
@@ -115,25 +133,31 @@ fun VoiceScreen(vm: TitanViewModel) {
 fun PilotScreen(vm: TitanViewModel) {
     val connected by vm.pilotConnected.collectAsState()
     val stopped by vm.emergencyStopped.collectAsState()
+    val logs by vm.pilotLogs.collectAsState()
+    val busy by vm.pilotBusy.collectAsState()
     var instruction by remember { mutableStateOf("") }
+    var taughtSummary by remember { mutableStateOf("") }
 
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("Titan Pilot & Teach", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
             Text(
-                if (connected) "Accessibility Service: CONNECTED" else "Accessibility Service: OFF (enable in Android Settings)",
+                if (connected) "Accessibility Service: CONNECTED" else "Accessibility Service: OFF",
                 color = if (connected) TitanColors.EmeraldOk else TitanColors.AmberWarn,
             )
+            Spacer(Modifier.height(6.dp))
+            if (!connected) {
+                Button(onClick = { vm.openAccessibilitySettings() }) { Text("Enable Titan Pilot in Settings") }
+            }
         }
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text("Safety Rules (Always Active)", style = MaterialTheme.typography.titleMedium)
+                Text("Safety Rules (Always On)", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "• Blocks banking, UPI, wallet, and password manager apps.\n" +
-                        "• Never types into password or OTP fields.\n" +
-                        "• Refuses ambiguous taps instead of guessing.\n" +
-                        "• Requires confirmation before send, post, delete, buy, or submit.\n" +
-                        "• Red STOP button halts automation immediately.",
+                    "• Draggable floating overlay with STOP + Yes/No confirmation.\n" +
+                        "• Press Volume Down twice anytime to emergency stop.\n" +
+                        "• Banking, UPI, wallet & password apps are blocked.\n" +
+                        "• Never types into password/OTP boxes or guesses ambiguous taps.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TitanColors.TextSecondary,
                 )
@@ -143,52 +167,103 @@ fun PilotScreen(vm: TitanViewModel) {
             OutlinedTextField(
                 value = instruction,
                 onValueChange = { instruction = it },
-                label = { Text("Describe a permitted task") },
+                label = { Text("Tell Pilot what to do") },
                 placeholder = { Text("e.g., Open Calculator and calculate 25 × 8") },
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { vm.sendUserMessage(instruction); instruction = "" }, enabled = !stopped) {
-                    Text("Run Instruction")
-                }
+                Button(
+                    onClick = { vm.runPilotGoal(instruction); instruction = "" },
+                    enabled = connected && !stopped && !busy,
+                ) { Text(if (busy) "Running…" else "Run Pilot") }
                 OutlinedButton(onClick = { vm.triggerEmergencyStop() }) { Text("STOP") }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Teach a Routine (Zero-AI Replay)", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { PilotAccessibilityService.instance?.startRecordingRoutine() }, enabled = connected) {
+                        Text("Start Teach")
+                    }
+                    OutlinedButton(onClick = {
+                        val steps = PilotAccessibilityService.instance?.stopRecordingRoutine().orEmpty()
+                        taughtSummary = if (steps.isEmpty()) "No permitted steps recorded." else "Recorded ${steps.size} steps: " + steps.joinToString(" → ") { it.cmd }
+                    }) { Text("Stop Teach") }
+                }
+                if (taughtSummary.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(taughtSummary, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        if (logs.isNotEmpty()) {
+            item { Text("Live Pilot Log", style = MaterialTheme.typography.titleMedium) }
+            items(logs) { line ->
+                Text("• $line", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
             }
         }
     }
 }
 
 @Composable
-fun VisionScreen() {
+fun VisionScreen(vm: TitanViewModel) {
+    val reply by vm.visionReply.collectAsState()
+    val busy by vm.visionBusy.collectAsState()
     var selectedTask by remember { mutableStateOf(VisionTask.DESCRIBE) }
-    var useFront by remember { mutableStateOf(false) }
+    var question by remember { mutableStateOf("") }
+    var capturedB64 by remember { mutableStateOf("") }
 
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp: Bitmap? ->
+        if (bmp != null) {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+            capturedB64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }
+    }
+
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text("Titan Vision", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
-            Text("Camera privacy: inactive until you explicitly tap Capture.", color = TitanColors.EmeraldOk)
+            Text("Titan Vision AI", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
+            Text("Camera opens only when you tap Capture Photo. Sent only to your chosen Vision AI.", color = TitanColors.EmeraldOk)
         }
         item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text("Camera Selection", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { useFront = false }) { Text(if (!useFront) "Back (Selected)" else "Back") }
-                    OutlinedButton(onClick = { useFront = true }) { Text(if (useFront) "Front (Selected)" else "Front") }
-                }
+            Button(onClick = { cameraLauncher.launch(null) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (capturedB64.isEmpty()) "📷 Capture Photo" else "✓ Photo Ready — Tap to Retake")
             }
         }
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Text("Analysis Mode", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 VisionTask.entries.forEach { task ->
-                    OutlinedButton(
-                        onClick = { selectedTask = task },
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    ) {
+                    OutlinedButton(onClick = { selectedTask = task }, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                         Text(if (selectedTask == task) "✓ ${task.label}" else task.label)
                     }
+                }
+            }
+        }
+        item {
+            OutlinedTextField(
+                value = question,
+                onValueChange = { question = it },
+                label = { Text("Optional question about this image") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { vm.analyzeVisionImage(capturedB64, selectedTask, question) },
+                enabled = capturedB64.isNotEmpty() && !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (busy) "Analyzing…" else "Analyze Photo") }
+        }
+        if (reply.isNotBlank()) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Text("Vision Result", style = MaterialTheme.typography.titleMedium, color = TitanColors.CyanGlow)
+                    Text(reply, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }

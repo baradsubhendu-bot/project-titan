@@ -1,5 +1,9 @@
 package com.titan.assistant.viewmodel
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.titan.core.ai.AiProviderSpec
@@ -11,6 +15,7 @@ import com.titan.core.commands.InstantCommandParser
 import com.titan.core.common.Origin
 import com.titan.core.common.TitanCrypto
 import com.titan.core.common.TitanResult
+import com.titan.core.database.AuditLedgerEntity
 import com.titan.core.database.MessageEntity
 import com.titan.core.database.PreferencesRepository
 import com.titan.core.database.ResearchEntity
@@ -24,15 +29,20 @@ import com.titan.core.planner.DeterministicPlanner
 import com.titan.core.planner.PlanTask
 import com.titan.core.planner.ReminderScheduler
 import com.titan.core.planner.SchedulePlan
+import com.titan.core.planner.WhenParser
 import com.titan.core.research.ResearchEngine
 import com.titan.core.research.ResearchReport
-import com.titan.core.security.AuditEntry
+import com.titan.core.research.WeatherReport
 import com.titan.core.security.GuardEngine
 import com.titan.core.security.KeystoreVault
 import com.titan.core.security.PendingApproval
+import com.titan.core.vision.VisionTask
+import com.titan.core.voice.GeminiLiveEngine
 import com.titan.core.voice.TitanVoiceEngine
 import com.titan.core.voice.VoiceState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,12 +53,14 @@ import javax.inject.Inject
 
 @HiltViewModel
 class TitanViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     val guard: GuardEngine,
     private val vault: KeystoreVault,
     private val db: TitanDatabase,
     private val prefsRepo: PreferencesRepository,
     private val aiClient: TitanAiClient,
     val voiceEngine: TitanVoiceEngine,
+    val geminiLive: GeminiLiveEngine,
     val memoryRepo: TitanMemoryRepository,
     private val commandExecutor: InstantCommandExecutor,
     private val reminderScheduler: ReminderScheduler,
@@ -73,7 +85,14 @@ class TitanViewModel @Inject constructor(
     val savedResearch = db.researchDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val persistentAudit = db.auditDao().observeRecent(100)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val voiceState: StateFlow<VoiceState> = voiceEngine.state
+    val voiceRms: StateFlow<Float> = voiceEngine.rmsLevel
+    val liveState: StateFlow<VoiceState> = geminiLive.state
+    val liveRms: StateFlow<Float> = geminiLive.rms
+    val liveTranscript: StateFlow<String> = geminiLive.liveTranscript
     val pilotConnected: StateFlow<Boolean> = PilotAccessibilityService.connected
 
     private val _chatMessages = MutableStateFlow<List<MessageEntity>>(
@@ -82,7 +101,7 @@ class TitanViewModel @Inject constructor(
                 id = "welcome",
                 conversationId = "default",
                 role = "assistant",
-                content = "Welcome to PROJECT TITAN. I can run instant commands offline, remember facts locally, plan your day, research with real links, and connect to your chosen AI provider.",
+                content = "Welcome to PROJECT TITAN v2.0. Try instant commands ('battery', 'torch on', 'YouTube kholo'), natural reminders ('remind me tomorrow at 5 pm to study'), weather ('weather in Pune'), memory ('remember that ...'), Pilot automation, or Gemini Live voice!",
                 createdAtMs = System.currentTimeMillis(),
             ),
         ),
@@ -95,8 +114,29 @@ class TitanViewModel @Inject constructor(
     private val _latestResearch = MutableStateFlow<ResearchReport?>(null)
     val latestResearch: StateFlow<ResearchReport?> = _latestResearch.asStateFlow()
 
-    private val _auditEntries = MutableStateFlow<List<AuditEntry>>(emptyList())
-    val auditEntries: StateFlow<List<AuditEntry>> = _auditEntries.asStateFlow()
+    private val _morningWeather = MutableStateFlow<WeatherReport?>(null)
+    val morningWeather: StateFlow<WeatherReport?> = _morningWeather.asStateFlow()
+
+    private val _morningHeadlines = MutableStateFlow<List<String>>(emptyList())
+    val morningHeadlines: StateFlow<List<String>> = _morningHeadlines.asStateFlow()
+
+    private val _pilotLogs = MutableStateFlow<List<String>>(emptyList())
+    val pilotLogs: StateFlow<List<String>> = _pilotLogs.asStateFlow()
+
+    private val _pilotBusy = MutableStateFlow(false)
+    val pilotBusy: StateFlow<Boolean> = _pilotBusy.asStateFlow()
+
+    private val _visionReply = MutableStateFlow("")
+    val visionReply: StateFlow<String> = _visionReply.asStateFlow()
+
+    private val _visionBusy = MutableStateFlow(false)
+    val visionBusy: StateFlow<Boolean> = _visionBusy.asStateFlow()
+
+    private val _discoveredModels = MutableStateFlow<List<String>>(emptyList())
+    val discoveredModels: StateFlow<List<String>> = _discoveredModels.asStateFlow()
+
+    private val _keyTestStatus = MutableStateFlow("")
+    val keyTestStatus: StateFlow<String> = _keyTestStatus.asStateFlow()
 
     private val _pendingApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
     val pendingApprovals: StateFlow<List<PendingApproval>> = _pendingApprovals.asStateFlow()
@@ -107,24 +147,58 @@ class TitanViewModel @Inject constructor(
     init {
         voiceEngine.initTts()
         refreshSecurityState()
+        refreshMorningBrief("Delhi")
+    }
+
+    private fun logToRoom(phase: String, capabilityId: String, summary: String, detail: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val hash = TitanCrypto.sha256Hex("${System.currentTimeMillis()}|$phase|$capabilityId|$summary")
+            db.auditDao().append(
+                AuditLedgerEntity(
+                    timestampMs = System.currentTimeMillis(),
+                    actionId = TitanCrypto.newId("act"),
+                    phase = phase,
+                    capabilityId = capabilityId,
+                    origin = "OWNER",
+                    summary = summary,
+                    detail = detail,
+                    prevHash = "room_chain",
+                    hash = hash,
+                ),
+            )
+        }
+    }
+
+    fun refreshMorningBrief(city: String) {
+        viewModelScope.launch {
+            when (val w = researchEngine.fetchWeather(city.ifBlank { "Delhi" })) {
+                is TitanResult.Success -> _morningWeather.value = w.data
+                else -> Unit
+            }
+            val headlines = researchEngine.searchNews("").take(3).map { it.title }
+            _morningHeadlines.value = headlines
+        }
     }
 
     fun refreshSecurityState() {
-        _auditEntries.value = guard.history(100)
         _pendingApprovals.value = guard.pendingApprovals()
         _emergencyStopped.value = guard.emergencyStopped
     }
 
     fun triggerEmergencyStop() {
         guard.emergencyStop("Owner tapped Emergency STOP")
+        PilotAccessibilityService.instance?.halt("Stopped by Emergency STOP button.")
         voiceEngine.stopSpeaking()
         voiceEngine.stopListening()
+        geminiLive.stop()
+        logToRoom("STOPPED", "emergency.stop", "Emergency STOP activated")
         refreshSecurityState()
-        _statusBanner.value = "Emergency STOP engaged. All active operations halted."
+        _statusBanner.value = "Emergency STOP engaged. All voice and Pilot tasks halted."
     }
 
     fun resumeFromStop() {
         guard.resume(Origin.OWNER)
+        logToRoom("RESUMED", "emergency.resume", "Owner resumed assistant")
         refreshSecurityState()
         _statusBanner.value = "Resumed safely."
     }
@@ -134,7 +208,14 @@ class TitanViewModel @Inject constructor(
         if (trimmed.isBlank()) return
         appendMessage("user", trimmed)
 
-        // 1. Instant zero-API-call command engine first
+        // 1. Check saved routines by trigger phrase
+        val matchedRoutine = routines.value.firstOrNull { it.triggerPhrase.equals(trimmed, ignoreCase = true) }
+        if (matchedRoutine != null) {
+            runRoutine(matchedRoutine)
+            return
+        }
+
+        // 2. Instant zero-API-call command engine
         InstantCommandParser.parse(trimmed)?.let { cmd ->
             val res = commandExecutor.execute(cmd, Origin.OWNER)
             val reply = when (res) {
@@ -143,14 +224,41 @@ class TitanViewModel @Inject constructor(
                 is TitanResult.Denied -> res.reason
                 is TitanResult.NeedsApproval -> res.reason
             }
+            logToRoom("INSTANT", cmd::class.simpleName ?: "cmd", reply)
             appendMessage("assistant", reply, providerId = "instant")
             if (speakReply) speak(reply)
             refreshSecurityState()
             return
         }
 
-        // 2. Deterministic memory command ("remember that ...")
-        Regex("""^remember\s+(?:that\s+)?(.+)$""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+        // 3. Natural-language reminder ("remind me tomorrow at 5 pm to study", "remind me in 20 minutes ...")
+        if (Regex("""^(remind me|yaad dilana)\b""", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+            val parsed = WhenParser.parse(trimmed)
+            if (parsed != null) {
+                val delayMins = ((parsed.epochMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+                val msg = parsed.cleanedText.ifBlank { "Titan reminder" }
+                reminderScheduler.scheduleReminder(TitanCrypto.newId("rem"), msg, delayMins)
+                addTask(msg, category = "Reminder", dueAtMs = parsed.epochMs)
+                val reply = "Scheduled reminder in $delayMins min: \"$msg\"."
+                appendMessage("assistant", reply, providerId = "planner")
+                if (speakReply) speak(reply)
+                return
+            }
+        }
+
+        // 4. Weather lookup ("weather in Pune")
+        Regex("""^weather\s+(?:in\s+)?(.+)$""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+            viewModelScope.launch {
+                val res = researchEngine.fetchWeather(m.groupValues[1])
+                val reply = if (res is TitanResult.Success) res.data.summary else (res as TitanResult.Error).message
+                appendMessage("assistant", reply, providerId = "weather")
+                if (speakReply) speak(reply)
+            }
+            return
+        }
+
+        // 5. Local memory ("remember that ..." / "yaad rakho ...")
+        Regex("""^(?:remember|yaad rakho)\s+(?:that\s+|ki\s+)?(.+)$""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
             viewModelScope.launch {
                 val res = memoryRepo.remember(key = "note_${System.currentTimeMillis() / 1000}", value = m.groupValues[1], origin = Origin.OWNER)
                 val reply = when (res) {
@@ -165,42 +273,39 @@ class TitanViewModel @Inject constructor(
             return
         }
 
-        // 3. Deterministic planner intent
+        // 6. Deterministic planner intents
         DeterministicPlanner.detectPlannerIntent(trimmed)?.let { intent ->
             val plan = buildSchedulePlan()
             val reply = when (intent) {
                 "PENDING" -> {
                     val open = tasks.value.filter { it.status != "DONE" }
-                    if (open.isEmpty()) "You have no pending tasks." else "Pending (${open.size}): " + open.take(5).joinToString("; ") { it.title }
+                    if (open.isEmpty()) "You have no pending tasks." else "Pending (${open.size}): " + open.take(6).joinToString("; ") { it.title }
                 }
-                "DAILY_PLAN" -> if (plan.blocks.isEmpty()) "Your task list is clear. Add tasks in Planner to generate a schedule." else {
+                "DAILY_PLAN" -> if (plan.blocks.isEmpty()) "Your task list is clear. Add tasks in Planner." else {
                     "Today's deterministic plan (${plan.blocks.size} blocks, ${plan.totalOpenMinutes.toInt()}m total): " +
-                        plan.blocks.take(4).joinToString(" → ") { it.title }
+                        plan.blocks.take(5).joinToString(" → ") { it.title }
                 }
                 "MOVE_TOMORROW" -> {
                     viewModelScope.launch {
-                        val tomorrow = System.currentTimeMillis() + 86_400_000L
-                        val moved = db.taskDao().moveOverdueTo(System.currentTimeMillis(), tomorrow, System.currentTimeMillis())
+                        val moved = db.taskDao().moveOverdueTo(System.currentTimeMillis(), System.currentTimeMillis() + 86_400_000L, System.currentTimeMillis())
                         appendMessage("assistant", "Moved $moved overdue task(s) to tomorrow.", providerId = "planner")
                     }
                     return
                 }
-                else -> "Planner has ${plan.outlooks.size} open task(s) and ${plan.needsToday.size} needing attention today."
+                else -> "Planner has ${plan.outlooks.size} open task(s), ${plan.needsToday.size} needing attention today."
             }
             appendMessage("assistant", reply, providerId = "planner")
             if (speakReply) speak(reply)
             return
         }
 
-        // 4. Route to TITAN CORE AI provider
+        // 7. Route to TITAN CORE AI
         viewModelScope.launch {
             val prefs = preferences.value
             val memorySnippet = if (prefs.memoryEnabled) memoryRepo.buildContextSnippet(trimmed) else ""
             val systemPrompt = buildString {
-                append("You are PROJECT TITAN, a helpful, concise, privacy-conscious Android personal AI assistant.")
-                if (memorySnippet.isNotBlank()) {
-                    append("\nUser's saved local memory:\n$memorySnippet")
-                }
+                append("You are PROJECT TITAN v2.0, an intelligent, concise, privacy-conscious Android personal AI assistant.")
+                if (memorySnippet.isNotBlank()) append("\nUser's saved local memory:\n$memorySnippet")
             }
             val history = listOf(ChatMessage("system", systemPrompt)) +
                 _chatMessages.value.takeLast(10).map { ChatMessage(it.role, it.content) }
@@ -209,9 +314,7 @@ class TitanViewModel @Inject constructor(
                     appendMessage("assistant", res.data.text, res.data.providerId, res.data.modelId)
                     if (speakReply) speak(res.data.text)
                 }
-                is TitanResult.Error -> {
-                    appendMessage("assistant", res.message, providerId = "system")
-                }
+                is TitanResult.Error -> appendMessage("assistant", res.message, providerId = "system")
                 else -> Unit
             }
             refreshSecurityState()
@@ -235,25 +338,154 @@ class TitanViewModel @Inject constructor(
         voiceEngine.speak(text, prefs.voiceLanguage, prefs.voiceSpeechRate, prefs.voicePreferMale)
     }
 
+    fun startGeminiLive() {
+        viewModelScope.launch {
+            val key = aiClient.getApiKey("gemini").orEmpty()
+            geminiLive.start(
+                apiKey = key,
+                onStatus = { status -> _statusBanner.value = status },
+            )
+        }
+    }
+
+    fun stopGeminiLive() {
+        geminiLive.stop()
+        _statusBanner.value = "Gemini Live stopped."
+    }
+
+    fun runPilotGoal(goal: String) {
+        val service = PilotAccessibilityService.instance
+        if (service == null) {
+            _statusBanner.value = "Enable 'Titan Pilot' in Android Accessibility settings first."
+            return
+        }
+        if (goal.isBlank()) return
+        _pilotBusy.value = true
+        _pilotLogs.value = listOf("Starting goal: $goal")
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = preferences.value
+            val summary = service.runGoal(
+                goal = goal,
+                askAi = { sys, user ->
+                    kotlinx.coroutines.runBlocking {
+                        when (val r = aiClient.pilotStep(prefs.activeProviderId, prefs.activeModelId, sys, user, prefs.paidProvidersAllowed)) {
+                            is TitanResult.Success -> r.data.text
+                            else -> null
+                        }
+                    }
+                },
+                onLog = { line -> _pilotLogs.value = _pilotLogs.value + line },
+            )
+            _pilotLogs.value = _pilotLogs.value + "RESULT: $summary"
+            logToRoom("PILOT", "pilot.goal", summary, goal)
+            _pilotBusy.value = false
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        appContext.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun openBrowser(url: String) {
+        if (url.startsWith("https://") || url.startsWith("http://")) {
+            appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    fun analyzeVisionImage(base64Jpeg: String, task: VisionTask, customQuestion: String) {
+        if (base64Jpeg.isBlank()) {
+            _visionReply.value = "Capture a photo first."
+            return
+        }
+        _visionBusy.value = true
+        _visionReply.value = "Analyzing image with vision AI…"
+        viewModelScope.launch {
+            val prefs = preferences.value
+            val prompt = customQuestion.ifBlank { task.systemPrompt }
+            when (val res = aiClient.chatWithFallback(
+                messages = listOf(
+                    ChatMessage("system", task.systemPrompt),
+                    ChatMessage("user", prompt, imageBase64 = base64Jpeg),
+                ),
+                preferredProviderId = prefs.activeProviderId,
+                preferredModelId = prefs.activeModelId,
+                paidAllowed = prefs.paidProvidersAllowed,
+                offlineOnly = prefs.offlineModeOnly,
+                requireVision = true,
+            )) {
+                is TitanResult.Success -> _visionReply.value = res.data.text
+                is TitanResult.Error -> _visionReply.value = res.message
+                else -> _visionReply.value = "Could not analyze image."
+            }
+            _visionBusy.value = false
+        }
+    }
+
+    fun testAndFetchModels(spec: AiProviderSpec, apiKey: String) {
+        _keyTestStatus.value = "Checking ${spec.displayName}…"
+        viewModelScope.launch {
+            when (val res = aiClient.fetchModels(spec, apiKey)) {
+                is TitanResult.Success -> {
+                    _discoveredModels.value = res.data.take(16)
+                    _keyTestStatus.value = "✓ Key verified! Found ${res.data.size} model(s)."
+                }
+                is TitanResult.Error -> {
+                    _discoveredModels.value = emptyList()
+                    _keyTestStatus.value = "✗ ${res.message}"
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun selectModel(providerId: String, modelId: String) {
+        viewModelScope.launch {
+            prefsRepo.setActiveModel(providerId, modelId)
+            _statusBanner.value = "Active model set to $modelId"
+        }
+    }
+
+    fun runRoutine(routine: RoutineEntity) {
+        val steps = routine.stepsJson.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        val log = mutableListOf<String>()
+        for (step in steps) {
+            val cmd = InstantCommandParser.parse(step)
+            if (cmd != null) {
+                val res = commandExecutor.execute(cmd, Origin.OWNER)
+                log.add(if (res is TitanResult.Success) "✓ ${res.data}" else "✗ $step")
+            } else {
+                log.add("• Skipped unknown step: $step")
+            }
+        }
+        val msg = "Routine '${routine.name}':\n" + log.joinToString("\n")
+        appendMessage("assistant", msg, providerId = "routine")
+        _statusBanner.value = "Ran routine: ${routine.name}"
+    }
+
     fun addTask(title: String, category: String = "General", priority: Int = 2, estimateMinutes: Int = 30, dueAtMs: Long? = null) {
         if (title.isBlank()) return
+        val parsed = WhenParser.parse(title)
+        val cleanTitle = parsed?.cleanedText?.ifBlank { title } ?: title.trim()
+        val finalDue = dueAtMs ?: parsed?.epochMs
         val now = System.currentTimeMillis()
-        val task = TaskEntity(
-            id = TitanCrypto.newId("tsk"),
-            title = title.trim(),
-            category = category,
-            priority = priority,
-            estimateMinutes = estimateMinutes,
-            dueAtMs = dueAtMs,
-            createdAtMs = now,
-            updatedAtMs = now,
-        )
-        viewModelScope.launch { db.taskDao().upsertTask(task) }
+        viewModelScope.launch {
+            db.taskDao().upsertTask(
+                TaskEntity(
+                    id = TitanCrypto.newId("tsk"),
+                    title = cleanTitle,
+                    category = category,
+                    priority = priority,
+                    estimateMinutes = estimateMinutes,
+                    dueAtMs = finalDue,
+                    createdAtMs = now,
+                    updatedAtMs = now,
+                ),
+            )
+        }
     }
 
     fun toggleTaskDone(task: TaskEntity) {
-        val next = if (task.status == "DONE") "TODO" else "DONE"
-        viewModelScope.launch { db.taskDao().setStatus(task.id, next, System.currentTimeMillis()) }
+        viewModelScope.launch { db.taskDao().setStatus(task.id, if (task.status == "DONE") "TODO" else "DONE", System.currentTimeMillis()) }
     }
 
     fun deleteTask(taskId: String) {
@@ -262,10 +494,12 @@ class TitanViewModel @Inject constructor(
 
     fun scheduleTestReminder(title: String, minutes: Long) {
         reminderScheduler.scheduleReminder(TitanCrypto.newId("rem"), title, minutes)
-        _statusBanner.value = "Reminder scheduled in $minutes min: $title"
+        reminderScheduler.showImmediate("Reminder scheduled in $minutes min: $title")
+        _statusBanner.value = "Notification test sent + scheduled in $minutes min."
     }
 
     fun addRoutine(name: String, trigger: String, stepsSummary: String) {
+        if (name.isBlank() || trigger.isBlank()) return
         viewModelScope.launch {
             db.routineDao().upsert(
                 RoutineEntity(
@@ -310,6 +544,7 @@ class TitanViewModel @Inject constructor(
         viewModelScope.launch {
             vault.putSecret("api_key_${spec.id}", apiKey)
             prefsRepo.setActiveModel(spec.id, spec.defaultModel)
+            logToRoom("KEY_SAVED", "security.key", "Encrypted key stored for ${spec.displayName}")
             _statusBanner.value = "${spec.displayName} key encrypted in Android Keystore."
         }
     }
@@ -330,13 +565,8 @@ class TitanViewModel @Inject constructor(
         return DeterministicPlanner.makePlan(System.currentTimeMillis(), mapped)
     }
 
-    fun forgetMemory(id: String) {
-        viewModelScope.launch { memoryRepo.forgetById(id) }
-    }
-
-    fun clearAllMemories() {
-        viewModelScope.launch { memoryRepo.clearAll() }
-    }
+    fun forgetMemory(id: String) { viewModelScope.launch { memoryRepo.forgetById(id) } }
+    fun clearAllMemories() { viewModelScope.launch { memoryRepo.clearAll() } }
 
     fun decideApproval(id: String, approve: Boolean) {
         guard.decideApproval(id, approve, Origin.OWNER)
@@ -345,7 +575,8 @@ class TitanViewModel @Inject constructor(
 
     fun verifyLedgerIntegrity(): String {
         val broken = guard.verifyChain()
-        return if (broken == null) "Audit ledger hash chain is intact." else "WARNING: Chain mismatch detected at seq #$broken."
+        return if (broken == null) "✓ In-memory SHA-256 hash chain intact (${persistentAudit.value.size} saved entries in Room)."
+        else "WARNING: Chain mismatch detected at seq #$broken."
     }
 
     fun availableProviders(): List<AiProviderSpec> = ProviderRegistry.providers

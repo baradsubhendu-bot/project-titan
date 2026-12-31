@@ -1,5 +1,6 @@
 package com.titan.assistant.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,7 +36,7 @@ fun MemoryScreen(vm: TitanViewModel) {
     var query by remember { mutableStateOf("") }
     var newFact by remember { mutableStateOf("") }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Memory Manager", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
         Text("Stored locally. Passwords, OTPs & payment info are automatically blocked.", color = TitanColors.TextSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -52,7 +53,7 @@ fun MemoryScreen(vm: TitanViewModel) {
                             Text(fact.value, style = MaterialTheme.typography.bodyMedium)
                             Text("${fact.certainty} · ${fact.origin}", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
                         }
-                        OutlinedButton(onClick = { vm.forgetMemory(fact.id) }) { Text("Delete") }
+                        OutlinedButton(onClick = { vm.forgetMemory(fact.id) }) { Text("Del") }
                     }
                 }
             }
@@ -66,7 +67,7 @@ fun PlannerScreen(vm: TitanViewModel) {
     val tasks by vm.tasks.collectAsState()
     val plan = remember(tasks) { vm.buildSchedulePlan() }
 
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("Intelligent Planner", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
             Text("Deterministic schedule: ${plan.blocks.size} block(s), ${plan.totalOpenMinutes.toInt()} buffered min.", color = TitanColors.TextSecondary)
@@ -81,7 +82,7 @@ fun PlannerScreen(vm: TitanViewModel) {
         items(plan.blocks, key = { it.taskId }) { block ->
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Text(block.title, style = MaterialTheme.typography.titleMedium)
-                Text("Scheduled duration: ${((block.endMs - block.startMs) / 60_000L)} min", color = TitanColors.TextSecondary)
+                Text("Buffered block: ${((block.endMs - block.startMs) / 60_000L)} min", color = TitanColors.TextSecondary)
             }
         }
     }
@@ -92,8 +93,9 @@ fun TasksScreen(vm: TitanViewModel) {
     val tasks by vm.tasks.collectAsState()
     var title by remember { mutableStateOf("") }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Tasks", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
+        Text("Supports English/Hindi/Hinglish dates: 'Study math tomorrow 5 pm', 'Call Mom kal 7 baje'", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("New task") }, modifier = Modifier.weight(1f), singleLine = true)
             Button(onClick = { vm.addTask(title); title = "" }) { Text("Add") }
@@ -120,14 +122,15 @@ fun RemindersScreen(vm: TitanViewModel) {
     var title by remember { mutableStateOf("") }
     var mins by remember { mutableStateOf("10") }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Reminders", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
+        Text("Posts real Android notifications via WorkManager + NotificationChannel.", color = TitanColors.TextSecondary)
         OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Reminder message") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = mins, onValueChange = { mins = it }, label = { Text("Minutes from now") }, modifier = Modifier.fillMaxWidth())
         Button(onClick = {
             vm.scheduleTestReminder(title.ifBlank { "Titan reminder" }, mins.toLongOrNull() ?: 10L)
             title = ""
-        }) { Text("Schedule Reminder (WorkManager)") }
+        }) { Text("Schedule & Send Test Notification") }
     }
 }
 
@@ -138,11 +141,11 @@ fun RoutinesScreen(vm: TitanViewModel) {
     var trigger by remember { mutableStateOf("") }
     var steps by remember { mutableStateOf("") }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Routines", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
         OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Routine name (e.g. Study time)") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = trigger, onValueChange = { trigger = it }, label = { Text("Voice phrase") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = steps, onValueChange = { steps = it }, label = { Text("Steps (comma separated)") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = trigger, onValueChange = { trigger = it }, label = { Text("Voice trigger phrase") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = steps, onValueChange = { steps = it }, label = { Text("Steps (e.g. volume 30, torch off, open youtube)") }, modifier = Modifier.fillMaxWidth())
         Button(onClick = { vm.addRoutine(name, trigger, steps); name = ""; trigger = ""; steps = "" }) { Text("Save Routine") }
         Spacer(Modifier.height(4.dp))
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -151,9 +154,12 @@ fun RoutinesScreen(vm: TitanViewModel) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(r.name, style = MaterialTheme.typography.titleMedium)
-                            Text("Trigger: \"${r.triggerPhrase}\" · ${r.stepsJson}", style = MaterialTheme.typography.bodyMedium, color = TitanColors.TextSecondary)
+                            Text("Trigger: \"${r.triggerPhrase}\" → ${r.stepsJson}", style = MaterialTheme.typography.bodyMedium, color = TitanColors.TextSecondary)
                         }
-                        OutlinedButton(onClick = { vm.deleteRoutine(r.id) }) { Text("Del") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = { vm.runRoutine(r) }) { Text("Run") }
+                            OutlinedButton(onClick = { vm.deleteRoutine(r.id) }) { Text("Del") }
+                        }
                     }
                 }
             }
@@ -167,23 +173,20 @@ fun ResearchScreen(vm: TitanViewModel) {
     val saved by vm.savedResearch.collectAsState()
     var query by remember { mutableStateOf("") }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Research Engine", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Multi-Source Research", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
+        Text("Queries Wikipedia + arXiv + Hacker News + Google News in parallel. Tap any link to open.", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Topic to research") }, modifier = Modifier.weight(1f), singleLine = true)
             Button(onClick = { vm.runResearch(query) }) { Text("Search") }
         }
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             report?.let { r ->
-                item {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(r.summary, style = MaterialTheme.typography.titleMedium)
-                    }
-                }
+                item { GlassCard(modifier = Modifier.fillMaxWidth()) { Text(r.summary, style = MaterialTheme.typography.titleMedium) } }
                 items(r.sources) { s ->
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(s.title, style = MaterialTheme.typography.titleMedium, color = TitanColors.CyanGlow)
-                        Text(s.snippet, style = MaterialTheme.typography.bodyMedium)
+                    GlassCard(modifier = Modifier.fillMaxWidth().clickable { vm.openBrowser(s.url) }) {
+                        Text("${s.provider} · ${s.title}", style = MaterialTheme.typography.titleMedium, color = TitanColors.CyanGlow)
+                        if (s.snippet.isNotBlank()) Text(s.snippet, style = MaterialTheme.typography.bodyMedium)
                         Text(s.url, style = MaterialTheme.typography.labelMedium, color = TitanColors.IndigoAccent)
                     }
                 }
