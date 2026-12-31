@@ -5,7 +5,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class PairingPayload(
@@ -19,12 +18,17 @@ data class PairingPayload(
  * Never exposes an unauthenticated server on the phone; auto-falls back to standalone mode.
  */
 object CompanionPairingParser {
+    private fun extractString(json: String, key: String): String? =
+        Regex(""""$key"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(json)?.groupValues?.get(1)
+
     fun parseQrJson(raw: String): TitanResult<PairingPayload> {
         return try {
-            val json = JSONObject(raw)
-            val host = json.optString("url").trim().trimEnd('/')
-            val token = json.optString("token").trim()
-            val name = json.optString("name", "My PC").trim()
+            val host = extractString(raw, "url")?.trim()?.trimEnd('/').orEmpty()
+            val token = extractString(raw, "token")?.trim().orEmpty()
+            val name = extractString(raw, "name")?.trim().takeUnless { it.isNullOrBlank() } ?: "My PC"
+            if (!raw.trim().startsWith("{")) {
+                return TitanResult.Error("Invalid pairing QR payload: expected JSON object.")
+            }
             if (!host.startsWith("https://") && !host.startsWith("http://100.")) {
                 return TitanResult.Denied("Only HTTPS or private Tailscale (100.x.x.x) addresses are allowed for security.")
             }
