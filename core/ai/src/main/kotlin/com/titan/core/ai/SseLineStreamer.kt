@@ -1,11 +1,10 @@
 package com.titan.core.ai
 
-import org.json.JSONObject
-
 /**
  * Pure-Kotlin SSE line-by-line command buffer inspired by Freefall's streaming executor (MIT).
  * Emits complete non-empty command lines the instant `\n` arrives so Pilot moves immediately
  * without waiting for the entire LLM response to finish.
+ * Zero `org.json` dependency so it runs identically on Android and pure-JVM unit tests.
  */
 class SseLineBuffer(private val onLine: (String) -> Unit) {
     private val pending = StringBuilder()
@@ -43,28 +42,52 @@ class SseLineBuffer(private val onLine: (String) -> Unit) {
     }
 
     companion object {
+        private val OPENAI_DELTA = Regex(""""delta"\s*:\s*\{[^{}]*"content"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+        private val GEMINI_PART = Regex(""""parts"\s*:\s*\[\s*\{[^{}]*"text"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+
+        private fun unescapeJson(raw: String): String = buildString(raw.length) {
+            var i = 0
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c == '\\' && i + 1 < raw.length) {
+                    when (val n = raw[i + 1]) {
+                        'n' -> append('\n')
+                        'r' -> append('\r')
+                        't' -> append('\t')
+                        '"' -> append('"')
+                        '\\' -> append('\\')
+                        '/' -> append('/')
+                        'u' -> {
+                            if (i + 5 < raw.length) {
+                                val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                                if (code != null) {
+                                    append(code.toChar())
+                                    i += 4
+                                } else append(n)
+                            } else append(n)
+                        }
+                        else -> append(n)
+                    }
+                    i += 2
+                } else {
+                    append(c)
+                    i++
+                }
+            }
+        }
+
         /** Extracts text delta from an OpenAI-compatible SSE `data:` JSON line. */
         fun extractOpenAiDelta(dataPayload: String): String {
             val trimmed = dataPayload.trim()
             if (trimmed.isEmpty() || trimmed == "[DONE]") return ""
-            return runCatching {
-                val obj = JSONObject(trimmed)
-                val choices = obj.optJSONArray("choices") ?: return ""
-                val delta = choices.optJSONObject(0)?.optJSONObject("delta") ?: return ""
-                delta.optString("content", "")
-            }.getOrDefault("")
+            return OPENAI_DELTA.find(trimmed)?.groupValues?.get(1)?.let(::unescapeJson).orEmpty()
         }
 
         /** Extracts text delta from a Gemini `streamGenerateContent?alt=sse` JSON line. */
         fun extractGeminiDelta(dataPayload: String): String {
             val trimmed = dataPayload.trim()
             if (trimmed.isEmpty() || trimmed == "[DONE]") return ""
-            return runCatching {
-                val obj = JSONObject(trimmed)
-                val candidates = obj.optJSONArray("candidates") ?: return ""
-                val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return ""
-                parts.optJSONObject(0)?.optString("text", "").orEmpty()
-            }.getOrDefault("")
+            return GEMINI_PART.find(trimmed)?.groupValues?.get(1)?.let(::unescapeJson).orEmpty()
         }
     }
 }
