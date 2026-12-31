@@ -1,6 +1,6 @@
 # Local research clones & build tool caches (never push)
-research/
-titan-apk/tools/
+/research/
+/titan-apk/tools/
 *.jks
 *.keystore
 local.properties
