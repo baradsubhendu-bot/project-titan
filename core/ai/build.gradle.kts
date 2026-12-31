@@ -18,7 +18,7 @@ android {
 dependencies {
     api(project(":core:common"))
     api(project(":core:security"))
-    implementation(libs.okhttp)
+    api(libs.okhttp)
     implementation(libs.retrofit)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
