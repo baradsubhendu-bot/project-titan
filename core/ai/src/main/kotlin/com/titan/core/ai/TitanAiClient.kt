@@ -197,7 +197,7 @@ class TitanAiClient(
         paidAllowed: Boolean,
         onLine: (String) -> Unit,
     ): String? = withContext(Dispatchers.IO) {
-        val spec = ProviderRegistry.findById(providerId)
+        val spec = ProviderRegistry.byId(providerId)
         val key = if (spec != null) getApiKey(spec.id) else null
         if (spec != null && !key.isNullOrBlank() && (spec.dialect == ApiDialect.OPENAI_COMPATIBLE || spec.dialect == ApiDialect.GEMINI)) {
             val baseUrl = spec.defaultBaseUrl.trimEnd('/')
