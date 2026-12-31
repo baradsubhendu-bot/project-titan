@@ -31,6 +31,14 @@ data class TitanPreferences(
     val defaultCity: String = "",
     val workStartHour: Int = 9,
     val workEndHour: Int = 21,
+    val pilotMode: String = "DRY_RUN",
+    val accentHex: String = "#2EE6D6",
+    val orbStyle: String = "NEURAL",
+    val lowRamSaver: Boolean = true,
+    val localDeciderEnabled: Boolean = true,
+    val deepFocusMode: Boolean = false,
+    val callMeName: String = "",
+    val activeConversationId: String = "default",
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -53,6 +61,14 @@ class PreferencesRepository(private val context: Context) {
         val CITY = stringPreferencesKey("default_city")
         val WORK_START = intPreferencesKey("work_start_hour")
         val WORK_END = intPreferencesKey("work_end_hour")
+        val PILOT_MODE = stringPreferencesKey("pilot_mode")
+        val ACCENT_HEX = stringPreferencesKey("accent_hex")
+        val ORB_STYLE = stringPreferencesKey("orb_style")
+        val LOW_RAM = booleanPreferencesKey("low_ram_saver")
+        val LOCAL_DECIDER = booleanPreferencesKey("local_decider_enabled")
+        val DEEP_FOCUS = booleanPreferencesKey("deep_focus_mode")
+        val CALL_ME = stringPreferencesKey("call_me_name")
+        val ACTIVE_CONV = stringPreferencesKey("active_conversation_id")
     }
 
     val preferences: Flow<TitanPreferences> = context.titanPrefsStore.data.map { p ->
@@ -75,6 +91,14 @@ class PreferencesRepository(private val context: Context) {
             defaultCity = p[Keys.CITY] ?: "",
             workStartHour = p[Keys.WORK_START] ?: 9,
             workEndHour = p[Keys.WORK_END] ?: 21,
+            pilotMode = p[Keys.PILOT_MODE] ?: "DRY_RUN",
+            accentHex = p[Keys.ACCENT_HEX] ?: "#2EE6D6",
+            orbStyle = p[Keys.ORB_STYLE] ?: "NEURAL",
+            lowRamSaver = p[Keys.LOW_RAM] ?: true,
+            localDeciderEnabled = p[Keys.LOCAL_DECIDER] ?: true,
+            deepFocusMode = p[Keys.DEEP_FOCUS] ?: false,
+            callMeName = p[Keys.CALL_ME] ?: "",
+            activeConversationId = p[Keys.ACTIVE_CONV] ?: "default",
         )
     }
 
@@ -97,4 +121,12 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setAutonomyMode(mode: String) = context.titanPrefsStore.edit { it[Keys.AUTONOMY] = mode }
     suspend fun setDefaultCity(city: String) = context.titanPrefsStore.edit { it[Keys.CITY] = city.trim() }
     suspend fun setCloudNotificationsAllowed(allowed: Boolean) = context.titanPrefsStore.edit { it[Keys.CLOUD_NOTIF] = allowed }
+    suspend fun setPilotMode(mode: String) = context.titanPrefsStore.edit { it[Keys.PILOT_MODE] = mode }
+    suspend fun setAccentHex(hex: String) = context.titanPrefsStore.edit { it[Keys.ACCENT_HEX] = hex }
+    suspend fun setOrbStyle(style: String) = context.titanPrefsStore.edit { it[Keys.ORB_STYLE] = style }
+    suspend fun setLowRamSaver(enabled: Boolean) = context.titanPrefsStore.edit { it[Keys.LOW_RAM] = enabled }
+    suspend fun setLocalDeciderEnabled(enabled: Boolean) = context.titanPrefsStore.edit { it[Keys.LOCAL_DECIDER] = enabled }
+    suspend fun setDeepFocusMode(enabled: Boolean) = context.titanPrefsStore.edit { it[Keys.DEEP_FOCUS] = enabled }
+    suspend fun setCallMeName(name: String) = context.titanPrefsStore.edit { it[Keys.CALL_ME] = name.trim() }
+    suspend fun setActiveConversationId(id: String) = context.titanPrefsStore.edit { it[Keys.ACTIVE_CONV] = id }
 }

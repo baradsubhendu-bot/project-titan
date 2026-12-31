@@ -12,10 +12,12 @@ import com.titan.core.ai.ProviderRegistry
 import com.titan.core.ai.TitanAiClient
 import com.titan.core.commands.InstantCommandExecutor
 import com.titan.core.commands.InstantCommandParser
+import com.titan.core.common.DeviceProfile
 import com.titan.core.common.Origin
 import com.titan.core.common.TitanCrypto
 import com.titan.core.common.TitanResult
 import com.titan.core.database.AuditLedgerEntity
+import com.titan.core.database.ConversationEntity
 import com.titan.core.database.MessageEntity
 import com.titan.core.database.PreferencesRepository
 import com.titan.core.database.ResearchEntity
@@ -24,7 +26,12 @@ import com.titan.core.database.TaskEntity
 import com.titan.core.database.TitanDatabase
 import com.titan.core.database.TitanPreferences
 import com.titan.core.memory.TitanMemoryRepository
+import com.titan.core.pilot.AppNotesStore
+import com.titan.core.pilot.LocalDecider
 import com.titan.core.pilot.PilotAccessibilityService
+import com.titan.core.pilot.PilotMode
+import com.titan.core.pilot.QueueTaskStatus
+import com.titan.core.pilot.TaskQueueItem
 import com.titan.core.planner.DeterministicPlanner
 import com.titan.core.planner.PlanTask
 import com.titan.core.planner.ReminderScheduler
@@ -95,13 +102,31 @@ class TitanViewModel @Inject constructor(
     val liveTranscript: StateFlow<String> = geminiLive.liveTranscript
     val pilotConnected: StateFlow<Boolean> = PilotAccessibilityService.connected
 
+    val deviceProfile: DeviceProfile = DeviceProfile.detect(appContext)
+    private val appNotesStore = AppNotesStore(appContext)
+
+    val conversations: StateFlow<List<ConversationEntity>> = db.conversationDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeConversationId = MutableStateFlow("default")
+    val activeConversationId: StateFlow<String> = _activeConversationId.asStateFlow()
+
+    private val _isThinking = MutableStateFlow(false)
+    val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
+
+    private val _appNotes = MutableStateFlow(appNotesStore.getAll())
+    val appNotes: StateFlow<Map<String, List<String>>> = _appNotes.asStateFlow()
+
+    private val _taskQueue = MutableStateFlow<List<TaskQueueItem>>(emptyList())
+    val taskQueue: StateFlow<List<TaskQueueItem>> = _taskQueue.asStateFlow()
+
     private val _chatMessages = MutableStateFlow<List<MessageEntity>>(
         listOf(
             MessageEntity(
                 id = "welcome",
                 conversationId = "default",
                 role = "assistant",
-                content = "Welcome to PROJECT TITAN v2.0. Try instant commands ('battery', 'torch on', 'YouTube kholo'), natural reminders ('remind me tomorrow at 5 pm to study'), weather ('weather in Pune'), memory ('remember that ...'), Pilot automation, or Gemini Live voice!",
+                content = "Ready. Tap the orb to talk, type below, or try Demo dry-run, Pilot Guide, Vision AI, or 'kal 5 baje remind me'.",
                 createdAtMs = System.currentTimeMillis(),
             ),
         ),
@@ -148,6 +173,16 @@ class TitanViewModel @Inject constructor(
         voiceEngine.initTts()
         refreshSecurityState()
         refreshMorningBrief("Delhi")
+        viewModelScope.launch(Dispatchers.IO) {
+            db.conversationDao().upsertConversation(
+                ConversationEntity(
+                    id = "default",
+                    title = "Main HUD",
+                    createdAtMs = System.currentTimeMillis(),
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
     }
 
     private fun logToRoom(phase: String, capabilityId: String, summary: String, detail: String = "") {
@@ -206,7 +241,25 @@ class TitanViewModel @Inject constructor(
     fun sendUserMessage(text: String, speakReply: Boolean = false) {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return
+
+        // 0. Freefall LocalDecider instant STOP check (English + Hindi + Hinglish)
+        if (preferences.value.localDeciderEnabled && LocalDecider.isStopCommand(trimmed) && (pilotBusy.value || voiceState.value != VoiceState.IDLE || liveState.value != VoiceState.IDLE)) {
+            triggerEmergencyStop()
+            appendMessage("assistant", "Stopped immediately.", providerId = "local-decider")
+            return
+        }
+
         appendMessage("user", trimmed)
+
+        // 0b. Direct Pilot route when prefixed with "pilot:"
+        if (trimmed.startsWith("pilot:", ignoreCase = true)) {
+            val goal = trimmed.substringAfter(":").trim()
+            if (goal.isNotEmpty()) {
+                runPilotGoal(goal)
+                appendMessage("assistant", "Started Pilot (${PilotMode.fromStored(preferences.value.pilotMode).displayName}): $goal", providerId = "pilot")
+                return
+            }
+        }
 
         // 1. Check saved routines by trigger phrase
         val matchedRoutine = routines.value.firstOrNull { it.triggerPhrase.equals(trimmed, ignoreCase = true) }
@@ -301,36 +354,47 @@ class TitanViewModel @Inject constructor(
 
         // 7. Route to TITAN CORE AI
         viewModelScope.launch {
-            val prefs = preferences.value
-            val memorySnippet = if (prefs.memoryEnabled) memoryRepo.buildContextSnippet(trimmed) else ""
-            val systemPrompt = buildString {
-                append("You are PROJECT TITAN v2.0, an intelligent, concise, privacy-conscious Android personal AI assistant.")
-                if (memorySnippet.isNotBlank()) append("\nUser's saved local memory:\n$memorySnippet")
-            }
-            val history = listOf(ChatMessage("system", systemPrompt)) +
-                _chatMessages.value.takeLast(10).map { ChatMessage(it.role, it.content) }
-            when (val res = aiClient.chatWithFallback(history, prefs.activeProviderId, prefs.activeModelId, prefs.paidProvidersAllowed, prefs.offlineModeOnly)) {
-                is TitanResult.Success -> {
-                    appendMessage("assistant", res.data.text, res.data.providerId, res.data.modelId)
-                    if (speakReply) speak(res.data.text)
+            _isThinking.value = true
+            try {
+                val prefs = preferences.value
+                val memorySnippet = if (prefs.memoryEnabled) memoryRepo.buildContextSnippet(trimmed) else ""
+                val systemPrompt = buildString {
+                    append("You are PROJECT TITAN v3.0, an intelligent, concise, privacy-conscious Android personal AI assistant.")
+                    if (memorySnippet.isNotBlank()) append("\nUser's saved local memory:\n$memorySnippet")
                 }
-                is TitanResult.Error -> appendMessage("assistant", res.message, providerId = "system")
-                else -> Unit
+                val history = listOf(ChatMessage("system", systemPrompt)) +
+                    _chatMessages.value.takeLast(10).map { ChatMessage(it.role, it.content) }
+                when (val res = aiClient.chatWithFallback(history, prefs.activeProviderId, prefs.activeModelId, prefs.paidProvidersAllowed, prefs.offlineModeOnly)) {
+                    is TitanResult.Success -> {
+                        appendMessage("assistant", res.data.text, res.data.providerId, res.data.modelId)
+                        if (speakReply) speak(res.data.text)
+                    }
+                    is TitanResult.Error -> appendMessage("assistant", res.message, providerId = "system")
+                    else -> Unit
+                }
+            } finally {
+                _isThinking.value = false
+                refreshSecurityState()
             }
-            refreshSecurityState()
         }
     }
 
     private fun appendMessage(role: String, content: String, providerId: String? = null, modelId: String? = null) {
-        _chatMessages.value = _chatMessages.value + MessageEntity(
+        val convId = _activeConversationId.value
+        val msg = MessageEntity(
             id = TitanCrypto.newId("msg"),
-            conversationId = "default",
+            conversationId = convId,
             role = role,
             content = content,
             providerId = providerId,
             modelId = modelId,
             createdAtMs = System.currentTimeMillis(),
         )
+        val cap = deviceProfile.maxInMemoryChatMessages
+        _chatMessages.value = (_chatMessages.value + msg).takeLast(cap)
+        viewModelScope.launch(Dispatchers.IO) {
+            db.conversationDao().insertMessage(msg)
+        }
     }
 
     fun speak(text: String) {
@@ -353,19 +417,28 @@ class TitanViewModel @Inject constructor(
         _statusBanner.value = "Gemini Live stopped."
     }
 
-    fun runPilotGoal(goal: String) {
+    fun runPilotGoal(goal: String, overrideMode: PilotMode? = null) {
         val service = PilotAccessibilityService.instance
+        val mode = overrideMode ?: PilotMode.fromStored(preferences.value.pilotMode)
         if (service == null) {
+            if (mode == PilotMode.DRY_RUN) {
+                runDemoPilot()
+                return
+            }
             _statusBanner.value = "Enable 'Titan Pilot' in Android Accessibility settings first."
             return
         }
         if (goal.isBlank()) return
+        val qId = TitanCrypto.newId("q")
+        _taskQueue.value = listOf(TaskQueueItem(qId, goal, mode, QueueTaskStatus.RUNNING)) + _taskQueue.value.take(19)
         _pilotBusy.value = true
-        _pilotLogs.value = listOf("Starting goal: $goal")
+        _pilotLogs.value = listOf("Starting (${mode.displayName}): $goal")
         viewModelScope.launch(Dispatchers.IO) {
             val prefs = preferences.value
             val summary = service.runGoal(
                 goal = goal,
+                mode = mode,
+                appNotes = appNotesStore.getAll(),
                 askAi = { sys, user ->
                     kotlinx.coroutines.runBlocking {
                         when (val r = aiClient.pilotStep(prefs.activeProviderId, prefs.activeModelId, sys, user, prefs.paidProvidersAllowed)) {
@@ -374,13 +447,142 @@ class TitanViewModel @Inject constructor(
                         }
                     }
                 },
-                onLog = { line -> _pilotLogs.value = _pilotLogs.value + line },
+                onLog = { line -> _pilotLogs.value = (_pilotLogs.value + line).takeLast(60) },
             )
-            _pilotLogs.value = _pilotLogs.value + "RESULT: $summary"
-            logToRoom("PILOT", "pilot.goal", summary, goal)
+            _pilotLogs.value = (_pilotLogs.value + "RESULT: $summary").takeLast(60)
+            _taskQueue.value = _taskQueue.value.map {
+                if (it.id == qId) it.copy(status = QueueTaskStatus.DONE, summary = summary) else it
+            }
+            appendMessage("assistant", summary, providerId = "pilot-${mode.name.lowercase()}")
+            logToRoom("PILOT", "pilot.${mode.name.lowercase()}", summary, goal)
             _pilotBusy.value = false
         }
     }
+
+    /** Zero-key offline dry-run demo inspired by Freefall `fake:demo`. */
+    fun runDemoPilot() {
+        val qId = TitanCrypto.newId("demo")
+        _taskQueue.value = listOf(TaskQueueItem(qId, "Demo dry-run: scroll down", PilotMode.DRY_RUN, QueueTaskStatus.RUNNING)) + _taskQueue.value.take(19)
+        _pilotBusy.value = true
+        _pilotLogs.value = listOf("Starting Freefall-style offline Demo dry-run…")
+        viewModelScope.launch(Dispatchers.IO) {
+            val svc = PilotAccessibilityService.instance
+            val summary = if (svc != null) {
+                svc.runDemoWalkthrough { line -> _pilotLogs.value = (_pilotLogs.value + line).takeLast(60) }
+            } else {
+                listOf(
+                    "1/3 [Demo · Dry-run] Reading screen safely (no permissions needed, zero data leaves phone)",
+                    "2/3 [Demo · Dry-run] LocalDecider risk check: scroll down = 0.15 (safe)",
+                    "3/3 [Demo · Dry-run] Preview complete — enable Accessibility anytime for live Guide or Drive!",
+                ).forEach {
+                    _pilotLogs.value = (_pilotLogs.value + it).takeLast(60)
+                    kotlinx.coroutines.delay(350)
+                }
+                "Demo dry-run complete! Zero API key, zero clicks. Try Guide or Drive once Pilot is enabled."
+            }
+            _taskQueue.value = _taskQueue.value.map {
+                if (it.id == qId) it.copy(status = QueueTaskStatus.DONE, summary = summary) else it
+            }
+            appendMessage("assistant", summary, providerId = "demo")
+            _statusBanner.value = "Demo dry-run finished safely."
+            _pilotBusy.value = false
+        }
+    }
+
+    fun cancelQueueTask(id: String) {
+        val item = _taskQueue.value.firstOrNull { it.id == id } ?: return
+        if (item.status == QueueTaskStatus.RUNNING) {
+            PilotAccessibilityService.instance?.halt("Cancelled from Activity queue.")
+        }
+        _taskQueue.value = _taskQueue.value.map {
+            if (it.id == id) it.copy(status = QueueTaskStatus.CANCELLED, summary = "Cancelled by user") else it
+        }
+    }
+
+    fun clearFinishedQueueTasks() {
+        _taskQueue.value = _taskQueue.value.filter { it.status == QueueTaskStatus.RUNNING || it.status == QueueTaskStatus.QUEUED }
+    }
+
+    // Per-app notes (Freefall app_notes.py)
+    fun addAppNote(appName: String, note: String) {
+        val res = appNotesStore.addNote(appName, note)
+        _appNotes.value = appNotesStore.getAll()
+        _statusBanner.value = res.fold(onSuccess = { "Note saved for $appName." }, onFailure = { it.message ?: "Could not save note." })
+    }
+
+    fun removeAppNote(appName: String, index: Int) {
+        appNotesStore.removeNote(appName, index)
+        _appNotes.value = appNotesStore.getAll()
+    }
+
+    fun clearAppNotes() {
+        appNotesStore.clearAll()
+        _appNotes.value = emptyMap()
+        _statusBanner.value = "All per-app notes cleared."
+    }
+
+    // Multi-chat management (OpenUltron PhoneHud ChatBar)
+    fun createNewChat(title: String = "Chat ${conversations.value.size + 1}") {
+        val id = TitanCrypto.newId("conv")
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(Dispatchers.IO) {
+            db.conversationDao().upsertConversation(ConversationEntity(id, title.trim().ifBlank { "New Chat" }, now, now))
+        }
+        _activeConversationId.value = id
+        _chatMessages.value = emptyList()
+        viewModelScope.launch { prefsRepo.setActiveConversationId(id) }
+    }
+
+    fun switchChat(id: String) {
+        _activeConversationId.value = id
+        viewModelScope.launch { prefsRepo.setActiveConversationId(id) }
+        viewModelScope.launch(Dispatchers.IO) {
+            db.conversationDao().observeMessages(id).collect { msgs ->
+                if (_activeConversationId.value == id) {
+                    _chatMessages.value = msgs.takeLast(deviceProfile.maxInMemoryChatMessages)
+                }
+            }
+        }
+    }
+
+    fun renameChat(id: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        val existing = conversations.value.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.conversationDao().upsertConversation(existing.copy(title = clean, updatedAtMs = System.currentTimeMillis()))
+        }
+    }
+
+    fun deleteChat(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.conversationDao().deleteMessagesFor(id)
+            db.conversationDao().deleteConversation(id)
+        }
+        if (_activeConversationId.value == id) {
+            _activeConversationId.value = "default"
+            _chatMessages.value = emptyList()
+        }
+    }
+
+    // HUD & Phone-tuned preferences
+    fun setPilotMode(mode: PilotMode) { viewModelScope.launch { prefsRepo.setPilotMode(mode.name) } }
+    fun cyclePilotMode() {
+        val cur = PilotMode.fromStored(preferences.value.pilotMode)
+        val next = when (cur) {
+            PilotMode.DRY_RUN -> PilotMode.GUIDE
+            PilotMode.GUIDE -> PilotMode.DRIVE
+            PilotMode.DRIVE -> PilotMode.DRY_RUN
+        }
+        setPilotMode(next)
+        _statusBanner.value = "Pilot mode: ${next.displayName} — ${next.description}"
+    }
+    fun setAccentHex(hex: String) { viewModelScope.launch { prefsRepo.setAccentHex(hex) } }
+    fun setOrbStyle(style: String) { viewModelScope.launch { prefsRepo.setOrbStyle(style) } }
+    fun setLowRamSaver(enabled: Boolean) { viewModelScope.launch { prefsRepo.setLowRamSaver(enabled) } }
+    fun setLocalDecider(enabled: Boolean) { viewModelScope.launch { prefsRepo.setLocalDeciderEnabled(enabled) } }
+    fun setDeepFocus(enabled: Boolean) { viewModelScope.launch { prefsRepo.setDeepFocusMode(enabled) } }
+    fun setCallMeName(name: String) { viewModelScope.launch { prefsRepo.setCallMeName(name) } }
 
     fun openAccessibilitySettings() {
         appContext.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

@@ -37,3 +37,13 @@ PROJECT TITAN is an original, open-source Android personal AI assistant inspired
 
 ## 5. Original Identity
 All PROJECT TITAN branding, UI layouts, central holographic Titan Orb animation, color system, typography hierarchy, and Android-native architecture are original work licensed under the MIT License.
+
+
+## Freefall (MIT License)
+- Repository: https://github.com/walidboulanouar/freefall
+- Concepts & logic adapted for Project Titan v3.0:
+  - 3 Pilot operating modes (`DRIVE`, `GUIDE`, `DRY_RUN`) and offline `fake:demo` dry-run walkthrough
+  - `LocalDecider` offline heuristic risk classifier (including personal-data handoff detection)
+  - `DoneProofVerifier` post-action verification checks
+  - `AppNotesStore` foreground-scoped per-app instructions
+  - Visual target highlight ring overlay & Task Queue UI

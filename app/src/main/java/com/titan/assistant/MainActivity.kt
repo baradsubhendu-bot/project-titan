@@ -27,8 +27,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.titan.assistant.ui.components.EmergencyStopFab
 import com.titan.assistant.ui.screens.ActivityHistoryScreen
+import com.titan.assistant.ui.screens.AppNotesScreen
 import com.titan.assistant.ui.screens.ChatScreen
-import com.titan.assistant.ui.screens.DashboardScreen
+import com.titan.assistant.ui.screens.HudHomeScreen
 import com.titan.assistant.ui.screens.IntegrationsScreen
 import com.titan.assistant.ui.screens.MemoryScreen
 import com.titan.assistant.ui.screens.ModelManagerScreen
@@ -56,7 +57,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: TitanViewModel = hiltViewModel()
             val prefs by vm.preferences.collectAsState()
-            ProjectTitanTheme(darkTheme = prefs.darkTheme) {
+            ProjectTitanTheme(darkTheme = prefs.darkTheme, accentHex = prefs.accentHex) {
                 TitanAppRoot(vm)
             }
         }
@@ -81,12 +82,12 @@ fun TitanAppRoot(vm: TitanViewModel) {
         }
     }
 
-    val showChrome = route !in setOf("splash", "onboarding")
+    val showChrome = route !in setOf("splash", "onboarding", "dashboard")
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            if (showChrome && route != "dashboard") {
+            if (showChrome) {
                 TopAppBar(
                     title = { Text("PROJECT TITAN") },
                     navigationIcon = {
@@ -106,7 +107,7 @@ fun TitanAppRoot(vm: TitanViewModel) {
         NavHost(
             navController = navController,
             startDestination = "splash",
-            modifier = Modifier.padding(innerPadding),
+            modifier = if (route == "dashboard") Modifier else Modifier.padding(innerPadding),
         ) {
             composable("splash") {
                 SplashScreen(onboardingDone = prefs.onboardingCompleted) { done ->
@@ -122,7 +123,8 @@ fun TitanAppRoot(vm: TitanViewModel) {
                     }
                 }
             }
-            composable("dashboard") { DashboardScreen(vm) { navController.navigate(it) } }
+            composable("dashboard") { HudHomeScreen(vm) { navController.navigate(it) } }
+            composable("appnotes") { AppNotesScreen(vm) }
             composable("chat") { ChatScreen(vm) }
             composable("voice") { VoiceScreen(vm) }
             composable("pilot") { PilotScreen(vm) }

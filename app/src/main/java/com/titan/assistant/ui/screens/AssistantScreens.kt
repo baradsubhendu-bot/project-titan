@@ -33,6 +33,7 @@ import com.titan.assistant.ui.components.TitanOrb
 import com.titan.assistant.ui.theme.TitanColors
 import com.titan.assistant.viewmodel.TitanViewModel
 import com.titan.core.pilot.PilotAccessibilityService
+import com.titan.core.pilot.PilotMode
 import com.titan.core.vision.VisionTask
 import com.titan.core.voice.VoiceState
 import java.io.ByteArrayOutputStream
@@ -135,6 +136,8 @@ fun PilotScreen(vm: TitanViewModel) {
     val stopped by vm.emergencyStopped.collectAsState()
     val logs by vm.pilotLogs.collectAsState()
     val busy by vm.pilotBusy.collectAsState()
+    val prefs by vm.preferences.collectAsState()
+    val currentMode = PilotMode.fromStored(prefs.pilotMode)
     var instruction by remember { mutableStateOf("") }
     var taughtSummary by remember { mutableStateOf("") }
 
@@ -145,22 +148,58 @@ fun PilotScreen(vm: TitanViewModel) {
                 if (connected) "Accessibility Service: CONNECTED" else "Accessibility Service: OFF",
                 color = if (connected) TitanColors.EmeraldOk else TitanColors.AmberWarn,
             )
+            if (!vm.deviceProfile.supportsAccessibilityScreenshot) {
+                Text(
+                    "Android ${vm.deviceProfile.androidRelease} (API ${vm.deviceProfile.sdkInt}): Pilot uses safe Node Tree inspection + Camera Vision (no crash-prone API 30 calls).",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TitanColors.TextSecondary,
+                )
+            }
             Spacer(Modifier.height(6.dp))
-            if (!connected) {
-                Button(onClick = { vm.openAccessibilitySettings() }) { Text("Enable Titan Pilot in Settings") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!connected) {
+                    Button(onClick = { vm.openAccessibilitySettings() }) { Text("Enable Pilot") }
+                }
+                OutlinedButton(onClick = { vm.runDemoPilot() }, enabled = !busy) { Text("Demo Dry-Run") }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Pilot Mode (Freefall)", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    PilotMode.entries.forEach { mode ->
+                        val sel = mode == currentMode
+                        if (sel) {
+                            Button(onClick = { vm.setPilotMode(mode) }, modifier = Modifier.weight(1f)) { Text(mode.displayName) }
+                        } else {
+                            OutlinedButton(onClick = { vm.setPilotMode(mode) }, modifier = Modifier.weight(1f)) { Text(mode.displayName) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(currentMode.description, style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
             }
         }
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Text("Safety Rules (Always On)", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "• Draggable floating overlay with STOP + Yes/No confirmation.\n" +
+                    "• LocalDecider + DoneProof check every risky tap & completion claim.\n" +
+                        "• Glowing Guide highlight ring + draggable overlay with STOP & Yes/No.\n" +
                         "• Press Volume Down twice anytime to emergency stop.\n" +
-                        "• Banking, UPI, wallet & password apps are blocked.\n" +
-                        "• Never types into password/OTP boxes or guesses ambiguous taps.",
+                        "• Banking, UPI, wallet & password apps are permanently blocked.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TitanColors.TextSecondary,
                 )
+                if (vm.deviceProfile.isVivoFuntouch) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "vivo FuntouchOS tip: If Accessibility turns off automatically, enable Autostart & disable battery killing for Project Titan.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TitanColors.AmberWarn,
+                    )
+                }
             }
         }
         item {
@@ -175,8 +214,8 @@ fun PilotScreen(vm: TitanViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { vm.runPilotGoal(instruction); instruction = "" },
-                    enabled = connected && !stopped && !busy,
-                ) { Text(if (busy) "Running…" else "Run Pilot") }
+                    enabled = (connected || currentMode == PilotMode.DRY_RUN) && !stopped && !busy,
+                ) { Text(if (busy) "Running…" else "Run (${currentMode.displayName})") }
                 OutlinedButton(onClick = { vm.triggerEmergencyStop() }) { Text("STOP") }
             }
         }
@@ -216,10 +255,16 @@ fun VisionScreen(vm: TitanViewModel) {
     var question by remember { mutableStateOf("") }
     var capturedB64 by remember { mutableStateOf("") }
 
+    val maxDim = vm.deviceProfile.maxVisionDimensionPx
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp: Bitmap? ->
         if (bmp != null) {
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+            val scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+            } else bmp
             val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+            scaled.compress(Bitmap.CompressFormat.JPEG, 74, out)
+            if (scaled !== bmp) scaled.recycle()
             capturedB64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         }
     }

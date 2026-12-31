@@ -226,18 +226,73 @@ fun SecurityCenterScreen(vm: TitanViewModel) {
 @Composable
 fun SettingsScreen(vm: TitanViewModel) {
     val prefs by vm.preferences.collectAsState()
+    val profile = vm.deviceProfile
+    var callMeDraft by remember(prefs.callMeName) { mutableStateOf(prefs.callMeName) }
+
     LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text("Settings", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow) }
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("This Phone Profile (Auto-Tuned)", style = MaterialTheme.typography.titleMedium, color = TitanColors.CyanGlow)
+                Spacer(Modifier.height(4.dp))
+                Text(profile.summaryLabel, style = MaterialTheme.typography.bodyMedium)
+                Text("Free storage: ${profile.freeStorageMb / 1000.0} GB · Avail RAM: ${profile.availRamMb} MB · Cores: ${profile.cpuCores}", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
+                Spacer(Modifier.height(4.dp))
+                Text(profile.optimizationNote, style = MaterialTheme.typography.labelMedium, color = TitanColors.EmeraldOk)
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("HUD Appearance", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Dark Futuristic Theme")
+                    Text("Dark Living HUD Theme")
                     Switch(checked = prefs.darkTheme, onCheckedChange = { vm.setTheme(it) })
                 }
                 Spacer(Modifier.height(8.dp))
+                Text("Core Accent Color", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TitanColors.AccentPresets.forEach { (hex, label) ->
+                        OutlinedButton(onClick = { vm.setAccentHex(hex) }) {
+                            Text(if (prefs.accentHex.equals(hex, ignoreCase = true)) "✓ $label" else label)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = callMeDraft,
+                    onValueChange = { callMeDraft = it },
+                    label = { Text("What should Titan call you?") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = { vm.setCallMeName(callMeDraft) }) { Text("Save Name") }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Performance & Safety", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Offline-Only Mode")
                     Switch(checked = prefs.offlineModeOnly, onCheckedChange = { vm.setOfflineOnly(it) })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Low-RAM Saver (2–3 GB phones)")
+                    Switch(checked = prefs.lowRamSaver, onCheckedChange = { vm.setLowRamSaver(it) })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Fast Local Decider (Freefall)")
+                    Switch(checked = prefs.localDeciderEnabled, onCheckedChange = { vm.setLocalDecider(it) })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Deep Focus Mode (ITACHI)")
+                    Switch(checked = prefs.deepFocusMode, onCheckedChange = { vm.setDeepFocus(it) })
                 }
             }
         }
@@ -252,6 +307,17 @@ fun SettingsScreen(vm: TitanViewModel) {
                         }
                     }
                 }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("About & Open Source Credits", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "PROJECT TITAN v3.0.0 — 100% native Kotlin + Jetpack Compose.\n" +
+                        "Inspired by OpenUltron (Apache-2.0 / OpenJarvis / OpenPhoneUse MIT), ITACHI (MIT), and Freefall (MIT).",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TitanColors.TextSecondary,
+                )
             }
         }
     }
