@@ -6,8 +6,8 @@
 local.properties
 .gradle/
 **/build/
-output/apk/*.apk
-output/apk/*.aab
-output/apk/*.idsig
+output/apk/**/*.apk
+output/apk/**/*.aab
+output/apk/**/*.idsig
 .idea/
 *.iml

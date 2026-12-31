@@ -167,7 +167,8 @@ class PilotAccessibilityService : AccessibilityService() {
         var doubted = false
 
         val result = try {
-            for (round in 1..MAX_ROUNDS) {
+            var finalMessage: String? = null
+            rounds@ for (round in 1..MAX_ROUNDS) {
                 ensureSafe()
                 showOverlay("Step $round: inspecting screen…", listOf("STOP"))
                 val screen = readScreenWithRetry()
@@ -187,7 +188,8 @@ class PilotAccessibilityService : AccessibilityService() {
                         if (acted) break
                         val missing = PilotRules.isResultUnproved(step.text, screen.text)
                         if (missing == null || doubted) {
-                            return@try if (missing == null) step.text else "${step.text} (Please double-check — '$missing' wasn't visible on screen.)"
+                            finalMessage = if (missing == null) step.text else "${step.text} (Please double-check — '$missing' wasn't visible on screen.)"
+                            break@rounds
                         }
                         doubted = true
                         did.add("done -> NOT accepted: '$missing' is not visible on screen.")
@@ -210,7 +212,7 @@ class PilotAccessibilityService : AccessibilityService() {
                 }
                 if (!acted) throw PilotHalted("Could not determine the next safe step. Stopping.")
             }
-            "Stopped after $MAX_ROUNDS steps. Tell Titan if more steps remain."
+            finalMessage ?: "Stopped after $MAX_ROUNDS steps. Tell Titan if more steps remain."
         } catch (e: PilotHalted) {
             e.message ?: "Stopped."
         } catch (e: Exception) {
