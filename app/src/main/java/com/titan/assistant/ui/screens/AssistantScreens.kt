@@ -8,7 +8,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -180,11 +182,37 @@ fun PilotScreen(vm: TitanViewModel) {
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (!connected) {
                     Button(onClick = { vm.openAccessibilitySettings() }) { Text("Enable Pilot") }
                 }
                 OutlinedButton(onClick = { vm.runDemoPilot() }, enabled = !busy) { Text("Demo Dry-Run") }
+                OutlinedButton(onClick = { vm.playFloatingCursorDemo() }, enabled = connected) { Text("Test Flying Cursor") }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Floating Companion Orb", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Stay draggable over ANY app. Tap = Quick Voice/Type/Scroll · Double-tap = Open Titan · Long-press = STOP.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TitanColors.TextSecondary,
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = prefs.floatingOrbEnabled,
+                        onCheckedChange = { vm.setFloatingOrbEnabled(it) },
+                    )
+                }
             }
         }
         item {

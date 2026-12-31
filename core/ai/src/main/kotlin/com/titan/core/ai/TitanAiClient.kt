@@ -185,6 +185,92 @@ class TitanAiClient(
         customBaseUrl = customBaseUrl,
     )
 
+    /**
+     * Freefall-style SSE line-by-line streaming Pilot call.
+     * Fires `onLine` the instant each complete command line arrives; falls back to `pilotStep` if unsupported.
+     */
+    suspend fun pilotStepStream(
+        providerId: String,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        paidAllowed: Boolean,
+        onLine: (String) -> Unit,
+    ): String? = withContext(Dispatchers.IO) {
+        val spec = ProviderRegistry.findById(providerId)
+        val key = if (spec != null) getApiKey(spec.id) else null
+        if (spec != null && !key.isNullOrBlank() && (spec.dialect == ApiDialect.OPENAI_COMPATIBLE || spec.dialect == ApiDialect.GEMINI)) {
+            val baseUrl = spec.defaultBaseUrl.trimEnd('/')
+            val useModel = modelId.ifBlank { spec.defaultModel }
+            val messages = listOf(ChatMessage("system", systemPrompt), ChatMessage("user", userPrompt))
+            val req = runCatching {
+                when (spec.dialect) {
+                    ApiDialect.OPENAI_COMPATIBLE -> {
+                        val json = JSONObject().apply {
+                            put("model", useModel)
+                            put("stream", true)
+                            put("temperature", 0)
+                            put("max_tokens", 360)
+                            put("messages", JSONArray().apply {
+                                messages.forEach { put(JSONObject().put("role", it.role).put("content", it.content)) }
+                            })
+                        }
+                        Request.Builder()
+                            .url("$baseUrl/chat/completions")
+                            .post(json.toString().toRequestBody(jsonMedia))
+                            .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer ${key.trim()}")
+                            .build()
+                    }
+                    ApiDialect.GEMINI -> {
+                        val clean = useModel.removePrefix("models/")
+                        val json = JSONObject().apply {
+                            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))))
+                        }
+                        Request.Builder()
+                            .url("$baseUrl/models/$clean:streamGenerateContent?alt=sse&key=${key.trim()}")
+                            .post(json.toString().toRequestBody(jsonMedia))
+                            .build()
+                    }
+                    else -> return@runCatching null
+                }
+            }.getOrNull()
+
+            if (req != null) {
+                val streamResult = runCatching {
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val source = resp.body?.source() ?: return@use null
+                        val buffer = SseLineBuffer(onLine)
+                        while (!source.exhausted()) {
+                            val line = source.readUtf8Line() ?: break
+                            if (line.startsWith("data:")) {
+                                val payload = line.removePrefix("data:").trim()
+                                val delta = if (spec.dialect == ApiDialect.GEMINI) {
+                                    SseLineBuffer.extractGeminiDelta(payload)
+                                } else {
+                                    SseLineBuffer.extractOpenAiDelta(payload)
+                                }
+                                buffer.feedDelta(delta)
+                            }
+                        }
+                        buffer.finish().takeIf { it.isNotBlank() }
+                    }
+                }.getOrNull()
+                if (streamResult != null) return@withContext streamResult
+            }
+        }
+        // Fallback to standard chatWithFallback
+        when (val r = pilotStep(providerId, modelId, systemPrompt, userPrompt, paidAllowed)) {
+            is TitanResult.Success -> {
+                r.data.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach(onLine)
+                r.data.text
+            }
+            else -> null
+        }
+    }
+
     private fun callProvider(
         spec: AiProviderSpec,
         model: String,

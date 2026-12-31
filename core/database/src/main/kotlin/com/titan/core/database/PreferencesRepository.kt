@@ -39,6 +39,7 @@ data class TitanPreferences(
     val deepFocusMode: Boolean = false,
     val callMeName: String = "",
     val activeConversationId: String = "default",
+    val floatingOrbEnabled: Boolean = true,
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -69,6 +70,7 @@ class PreferencesRepository(private val context: Context) {
         val DEEP_FOCUS = booleanPreferencesKey("deep_focus_mode")
         val CALL_ME = stringPreferencesKey("call_me_name")
         val ACTIVE_CONV = stringPreferencesKey("active_conversation_id")
+        val FLOATING_ORB = booleanPreferencesKey("floating_orb_enabled")
     }
 
     val preferences: Flow<TitanPreferences> = context.titanPrefsStore.data.map { p ->
@@ -99,6 +101,7 @@ class PreferencesRepository(private val context: Context) {
             deepFocusMode = p[Keys.DEEP_FOCUS] ?: false,
             callMeName = p[Keys.CALL_ME] ?: "",
             activeConversationId = p[Keys.ACTIVE_CONV] ?: "default",
+            floatingOrbEnabled = p[Keys.FLOATING_ORB] ?: true,
         )
     }
 
@@ -129,4 +132,5 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setDeepFocusMode(enabled: Boolean) = context.titanPrefsStore.edit { it[Keys.DEEP_FOCUS] = enabled }
     suspend fun setCallMeName(name: String) = context.titanPrefsStore.edit { it[Keys.CALL_ME] = name.trim() }
     suspend fun setActiveConversationId(id: String) = context.titanPrefsStore.edit { it[Keys.ACTIVE_CONV] = id }
+    suspend fun setFloatingOrbEnabled(enabled: Boolean) = context.titanPrefsStore.edit { it[Keys.FLOATING_ORB] = enabled }
 }

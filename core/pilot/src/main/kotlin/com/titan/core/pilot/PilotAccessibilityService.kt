@@ -77,7 +77,7 @@ class PilotAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val approvalQueue = SynchronousQueue<Boolean>()
     private var overlayBar: LinearLayout? = null
-    private var highlightRing: View? = null
+    private var companion: FloatingCompanionOverlay? = null
     private var volumeDownAt = 0L
 
     @Volatile private var lastEventMs = 0L
@@ -85,6 +85,7 @@ class PilotAccessibilityService : AccessibilityService() {
     @Volatile private var running = false
     @Volatile private var learning = false
     @Volatile private var lastRecordedPkg = ""
+    @Volatile private var floatingOrbWanted = true
 
     private val recordedSteps = mutableListOf<TaughtAct>()
     private val _isRecordingRoutine = MutableStateFlow(false)
@@ -94,13 +95,36 @@ class PilotAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         _connected.value = true
+        companion = FloatingCompanionOverlay(this) { nav -> performQuickNav(nav) }.also {
+            it.setMode(PilotCommandBridge.getCurrentMode())
+            it.setEnabled(floatingOrbWanted)
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         _connected.value = false
         instance = null
         halt("Titan Pilot was switched off.")
+        companion?.hideAll()
+        companion = null
         return super.onUnbind(intent)
+    }
+
+    fun setFloatingOrbEnabled(enabled: Boolean) {
+        floatingOrbWanted = enabled
+        companion?.setEnabled(enabled)
+    }
+
+    fun setOrbMode(mode: PilotMode) {
+        companion?.setMode(mode)
+    }
+
+    fun setOrbState(state: OrbVisualState) {
+        companion?.setState(state)
+    }
+
+    fun playCursorDemo() {
+        companion?.playDemoFlight()
     }
 
     override fun onInterrupt() = halt("Android interrupted Titan Pilot.")
@@ -157,7 +181,8 @@ class PilotAccessibilityService : AccessibilityService() {
         _connected.value = false
         instance = null
         hideOverlay()
-        hideHighlightRing()
+        companion?.hideAll()
+        companion = null
         super.onDestroy()
     }
 
@@ -166,7 +191,9 @@ class PilotAccessibilityService : AccessibilityService() {
         approvalQueue.offer(false)
         learning = false
         _isRecordingRoutine.value = false
-        hideHighlightRing()
+        companion?.setState(OrbVisualState.STOPPED)
+        companion?.hideCursorNow()
+        mainHandler.postDelayed({ if (!running) companion?.setState(OrbVisualState.IDLE) }, 1400)
         if (!running) hideOverlay()
     }
 
@@ -272,6 +299,7 @@ class PilotAccessibilityService : AccessibilityService() {
                 } else ""
 
                 showOverlay("${mode.displayName} · Step $round: planning…", listOf("STOP"))
+                companion?.setState(if (mode == PilotMode.GUIDE) OrbVisualState.GUIDE else OrbVisualState.THINKING)
                 val userPrompt = "Mode: ${mode.displayName}\nRequest: $goal$notesBlock\n\nDone so far:\n" +
                     "${did.takeLast(12).joinToString("\n").ifBlank { "(nothing yet)" }}\n\nScreen now:\n${screen.text}"
                 val reply = askAi(PILOT_SYSTEM_PROMPT, userPrompt)
@@ -336,6 +364,7 @@ class PilotAccessibilityService : AccessibilityService() {
             "Pilot hit an error and stopped safely: ${e.message}"
         } finally {
             running = false
+            companion?.setState(OrbVisualState.IDLE)
             hideHighlightRing()
         }
 
@@ -423,6 +452,7 @@ class PilotAccessibilityService : AccessibilityService() {
             e.message ?: "Stopped."
         } finally {
             running = false
+            companion?.setState(OrbVisualState.IDLE)
             hideHighlightRing()
         }
         showOverlay(result, null)
@@ -651,7 +681,7 @@ class PilotAccessibilityService : AccessibilityService() {
                     val item = idx?.let { screen.items.getOrNull(it) }
                     if (item != null) {
                         val hint = if (s.cmd == "click") "Tap here: ${item.label.ifBlank { item.code }}" else "Type \"${s.text.take(22)}\" here"
-                        showHighlightForNode(item.node, hint)
+                        showHighlightForNode(item.node, hint, isTap = true, colorHex = "#F59E0B")
                         showOverlay("Guide: $hint", listOf("STOP"))
                         "highlighted for you"
                     } else "target not found"
@@ -663,6 +693,7 @@ class PilotAccessibilityService : AccessibilityService() {
             }
         }
         // DRIVE mode
+        companion?.setState(OrbVisualState.ACTING)
         showOverlay(s.cmd + " " + s.text.take(40), listOf("STOP"))
         return when (s.cmd) {
             "open" -> openApp(s.text)
@@ -770,7 +801,9 @@ class PilotAccessibilityService : AccessibilityService() {
         if (r.isEmpty) r.set(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
         val x = r.exactCenterX()
         val (fromY, toY) = if (up) r.top + r.height() * 0.28f to r.top + r.height() * 0.75f else r.top + r.height() * 0.75f to r.top + r.height() * 0.28f
+        companion?.flyToPoint(x, fromY, if (up) "Scrolling up…" else "Scrolling down…", Color.parseColor("#2EE6D6"), ripple = false)
         if (dispatchGesturePath(Path().apply { moveTo(x, fromY); lineTo(x, toY) }, 500)) {
+            companion?.flyToPoint(x, toY, if (up) "Scrolled up" else "Scrolled down", Color.parseColor("#2EE6D6"), ripple = true)
             settleScreen()
             if (readScreenOnce().text != screen.text) return "ok"
         }
@@ -829,49 +862,16 @@ class PilotAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    private fun showHighlightForNode(node: AccessibilityNodeInfo, label: String) {
+    /** Drives the Freefall-style animated flying cursor + ripple + speech bubble for any node. */
+    private fun showHighlightForNode(node: AccessibilityNodeInfo, label: String, isTap: Boolean = true, colorHex: String = "#2EE6D6") {
         val rect = Rect()
         node.getBoundsInScreen(rect)
         if (rect.isEmpty) return
-        mainHandler.post {
-            val d = resources.displayMetrics.density
-            val wm = getSystemService(WindowManager::class.java) ?: return@post
-            val pad = (6 * d).toInt()
-            val view = highlightRing ?: View(this).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 14 * d
-                    setColor(Color.parseColor("#222EE6D6"))
-                    setStroke((3 * d).toInt(), Color.parseColor("#FF2EE6D6"))
-                }
-                contentDescription = label
-            }
-            val lp = WindowManager.LayoutParams(
-                (rect.width() + pad * 2).coerceAtLeast((32 * d).toInt()),
-                (rect.height() + pad * 2).coerceAtLeast((32 * d).toInt()),
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = (rect.left - pad).coerceAtLeast(0)
-                y = (rect.top - pad).coerceAtLeast(0)
-            }
-            if (highlightRing == null) {
-                runCatching { wm.addView(view, lp); highlightRing = view }
-            } else {
-                runCatching { wm.updateViewLayout(view, lp) }
-            }
-        }
+        companion?.flyToRect(rect, label, Color.parseColor(colorHex), isTap)
     }
 
     private fun hideHighlightRing() {
-        mainHandler.post {
-            highlightRing?.let { view ->
-                runCatching { getSystemService(WindowManager::class.java)?.removeView(view) }
-            }
-            highlightRing = null
-        }
+        companion?.hideCursorDelayed(900)
     }
 
     @SuppressLint("SetTextI18n")

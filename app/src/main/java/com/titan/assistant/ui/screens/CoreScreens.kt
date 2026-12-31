@@ -72,7 +72,7 @@ fun SplashScreen(onboardingDone: Boolean, onDone: (Boolean) -> Unit) {
         Spacer(Modifier.height(24.dp))
         Text("PROJECT TITAN", style = MaterialTheme.typography.headlineLarge, color = TitanColors.CyanGlow)
         Spacer(Modifier.height(6.dp))
-        Text("v4.0 · Full Phone Control · HUD · OpenUltron + ITACHI + Freefall", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
+        Text("v5.0 · Floating Companion Orb · Flying Cursor · Streaming Pilot", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
     }
 }
 

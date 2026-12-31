@@ -462,10 +462,16 @@ class TitanViewModel @Inject constructor(
                 appNotes = appNotesStore.getAll(),
                 askAi = { sys, user ->
                     kotlinx.coroutines.runBlocking {
-                        when (val r = aiClient.pilotStep(prefs.activeProviderId, prefs.activeModelId, sys, user, prefs.paidProvidersAllowed)) {
-                            is TitanResult.Success -> r.data.text
-                            else -> null
-                        }
+                        aiClient.pilotStepStream(
+                            providerId = prefs.activeProviderId,
+                            modelId = prefs.activeModelId,
+                            systemPrompt = sys,
+                            userPrompt = user,
+                            paidAllowed = prefs.paidProvidersAllowed,
+                            onLine = { line ->
+                                _pilotLogs.value = (_pilotLogs.value + "» $line").takeLast(60)
+                            },
+                        )
                     }
                 },
                 onLog = { line -> _pilotLogs.value = (_pilotLogs.value + line).takeLast(60) },
@@ -595,7 +601,23 @@ class TitanViewModel @Inject constructor(
     }
 
     // HUD & Phone-tuned preferences
-    fun setPilotMode(mode: PilotMode) { viewModelScope.launch { prefsRepo.setPilotMode(mode.name) } }
+    fun setPilotMode(mode: PilotMode) {
+        viewModelScope.launch { prefsRepo.setPilotMode(mode.name) }
+        PilotAccessibilityService.instance?.setOrbMode(mode)
+    }
+    fun setFloatingOrbEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setFloatingOrbEnabled(enabled) }
+        PilotAccessibilityService.instance?.setFloatingOrbEnabled(enabled)
+        _statusBanner.value = if (enabled) "Floating Companion Orb ON (visible over other apps)." else "Floating Companion Orb hidden."
+    }
+    fun playFloatingCursorDemo() {
+        val svc = PilotAccessibilityService.instance
+        if (svc == null) {
+            _statusBanner.value = "Enable 'Titan Pilot' in Accessibility settings to preview the flying cursor."
+            return
+        }
+        svc.playCursorDemo()
+    }
     fun cyclePilotMode() {
         val cur = PilotMode.fromStored(preferences.value.pilotMode)
         val next = when (cur) {

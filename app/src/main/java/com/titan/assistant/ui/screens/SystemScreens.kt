@@ -287,6 +287,10 @@ fun SettingsScreen(vm: TitanViewModel) {
                     Switch(checked = prefs.lowRamSaver, onCheckedChange = { vm.setLowRamSaver(it) })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Floating Companion Orb (over apps)")
+                    Switch(checked = prefs.floatingOrbEnabled, onCheckedChange = { vm.setFloatingOrbEnabled(it) })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Fast Local Decider (Freefall)")
                     Switch(checked = prefs.localDeciderEnabled, onCheckedChange = { vm.setLocalDecider(it) })
                 }

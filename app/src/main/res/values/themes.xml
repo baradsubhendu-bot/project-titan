@@ -5,4 +5,12 @@
         <item name="android:statusBarColor">@color/titan_bg_dark</item>
         <item name="android:navigationBarColor">@color/titan_bg_dark</item>
     </style>
+
+    <style name="Theme.TitanQuickOverlay" parent="android:Theme.Material.Dialog.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.25</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>
