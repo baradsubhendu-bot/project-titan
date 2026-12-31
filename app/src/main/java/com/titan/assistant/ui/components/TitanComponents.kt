@@ -235,7 +235,30 @@ fun TitanOrb(
                 center = c,
             )
 
-            // Gyroscope rings when active or in NEURAL style
+            // Counter-rotating gyroscope tool rings when thinking / driving Pilot (OpenUltron neuralOrb parity)
+            if (state == VoiceState.PROCESSING || state == VoiceState.SPEAKING) {
+                val gyroR = baseR * 0.66f
+                drawArc(
+                    color = primaryColor.copy(alpha = 0.72f),
+                    startAngle = arcAngle,
+                    sweepAngle = 110f,
+                    useCenter = false,
+                    topLeft = Offset(c.x - gyroR, c.y - gyroR),
+                    size = Size(gyroR * 2f, gyroR * 2f),
+                    style = Stroke(width = 3f, cap = StrokeCap.Round),
+                )
+                drawArc(
+                    color = secondaryColor.copy(alpha = 0.65f),
+                    startAngle = -arcAngle * 1.3f,
+                    sweepAngle = 95f,
+                    useCenter = false,
+                    topLeft = Offset(c.x - gyroR * 1.1f, c.y - gyroR * 1.1f),
+                    size = Size(gyroR * 2.2f, gyroR * 2.2f),
+                    style = Stroke(width = 2.5f, cap = StrokeCap.Round),
+                )
+            }
+
+            // Gyroscope base ring
             drawCircle(color = primaryColor.copy(alpha = 0.50f), radius = baseR * 0.58f, center = c, style = Stroke(2f))
         }
     }

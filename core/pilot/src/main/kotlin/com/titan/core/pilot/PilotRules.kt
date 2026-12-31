@@ -105,4 +105,23 @@ object PilotRules {
             }.toSet()
         return claimed.takeIf { it !in visible }
     }
+
+    /** Matches OpenUltron PilotRules.firstApp: immediately opens the app named first in a request. */
+    fun firstApp(request: String, installedAppLabels: List<String>): String? {
+        val low = request.trim().lowercase()
+        val afterOpen = Regex("""(?:open|launch|start|in|on)\s+([a-z0-9][a-z0-9 ._-]{1,28})""").find(low)?.groupValues?.get(1)
+            ?: Regex("""^([a-z0-9][a-z0-9 ._-]{1,24})\s+(?:mein|me|kholo|pe|par)\b""").find(low)?.groupValues?.get(1)
+        val candidates = installedAppLabels.filter { it.length >= 3 && !isBlockedApp(it) }
+        if (afterOpen != null) {
+            val clean = afterOpen.trim()
+            candidates.firstOrNull { clean == it.lowercase() || clean.startsWith("${it.lowercase()} ") }?.let { return it }
+        }
+        return candidates.sortedByDescending { it.length }.firstOrNull { label ->
+            Regex("""\b${Regex.escape(label.lowercase())}\b""").containsMatchIn(low)
+        }
+    }
+
+    /** Checks if the set of visible controls stayed unchanged (e.g. calculator keypad). */
+    fun sameControls(before: List<String>, after: List<String>): Boolean =
+        before.size == after.size && before.zip(after).all { (a, b) -> a == b }
 }

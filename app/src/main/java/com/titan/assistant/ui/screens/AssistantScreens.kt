@@ -1,9 +1,13 @@
 package com.titan.assistant.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,6 +38,7 @@ import com.titan.assistant.ui.theme.TitanColors
 import com.titan.assistant.viewmodel.TitanViewModel
 import com.titan.core.pilot.PilotAccessibilityService
 import com.titan.core.pilot.PilotMode
+import com.titan.core.pilot.TaughtAct
 import com.titan.core.vision.VisionTask
 import com.titan.core.voice.VoiceState
 import java.io.ByteArrayOutputStream
@@ -87,6 +92,17 @@ fun VoiceScreen(vm: TitanViewModel) {
     val effectiveState = if (liveState != VoiceState.IDLE) liveState else stdState
     val effectiveRms = if (liveState != VoiceState.IDLE) liveRms else stdRms
     val orbSize = (195 + (effectiveRms * 26)).dp
+    val ctx = LocalContext.current
+    val hasMic = { ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) {
+            vm.voiceEngine.startListening(
+                localeTag = prefs.voiceLanguage,
+                onResult = { spoken -> vm.sendUserMessage(spoken, speakReply = true) },
+                onError = { },
+            )
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(18.dp),
@@ -102,7 +118,8 @@ fun VoiceScreen(vm: TitanViewModel) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = {
-                vm.voiceEngine.startListening(
+                if (!hasMic()) micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                else vm.voiceEngine.startListening(
                     localeTag = prefs.voiceLanguage,
                     onResult = { spoken -> vm.sendUserMessage(spoken, speakReply = true) },
                     onError = { /* reflected in state */ },
@@ -123,7 +140,10 @@ fun VoiceScreen(vm: TitanViewModel) {
             )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { vm.startGeminiLive() }) { Text("Start Gemini Live") }
+                Button(onClick = {
+                    if (!hasMic()) micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    else vm.startGeminiLive()
+                }) { Text("Start Gemini Live") }
                 OutlinedButton(onClick = { vm.stopGeminiLive() }) { Text("End Live") }
             }
         }
@@ -137,8 +157,12 @@ fun PilotScreen(vm: TitanViewModel) {
     val logs by vm.pilotLogs.collectAsState()
     val busy by vm.pilotBusy.collectAsState()
     val prefs by vm.preferences.collectAsState()
+    val routines by vm.routines.collectAsState()
+    val taughtRoutines = routines.filter { it.kind == "TAUGHT_PILOT" }
     val currentMode = PilotMode.fromStored(prefs.pilotMode)
     var instruction by remember { mutableStateOf("") }
+    var routineName by remember { mutableStateOf("") }
+    var recordedBuffer by remember { mutableStateOf<List<TaughtAct>>(emptyList()) }
     var taughtSummary by remember { mutableStateOf("") }
 
     LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -229,12 +253,65 @@ fun PilotScreen(vm: TitanViewModel) {
                     }
                     OutlinedButton(onClick = {
                         val steps = PilotAccessibilityService.instance?.stopRecordingRoutine().orEmpty()
+                        recordedBuffer = steps
                         taughtSummary = if (steps.isEmpty()) "No permitted steps recorded." else "Recorded ${steps.size} steps: " + steps.joinToString(" → ") { it.cmd }
                     }) { Text("Stop Teach") }
                 }
                 if (taughtSummary.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(taughtSummary, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (recordedBuffer.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = routineName,
+                        onValueChange = { routineName = it },
+                        label = { Text("Name this taught routine") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Button(
+                        onClick = {
+                            vm.saveTaughtRoutine(routineName, recordedBuffer)
+                            routineName = ""
+                            recordedBuffer = emptyList()
+                            taughtSummary = "Saved to your routines!"
+                        },
+                        enabled = routineName.isNotBlank(),
+                    ) { Text("Save Taught Routine") }
+                }
+                if (taughtRoutines.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Saved Taught Routines (${taughtRoutines.size})", style = MaterialTheme.typography.labelMedium, color = TitanColors.CyanGlow)
+                    taughtRoutines.forEach { r ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(r.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Button(onClick = { vm.runRoutine(r) }, enabled = connected && !busy) { Text("Replay") }
+                            OutlinedButton(onClick = { vm.deleteRoutine(r.id) }) { Text("Forget") }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text("Quick Phone Control (Instant, Zero AI)", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { vm.sendUserMessage("scroll down") }, enabled = connected, modifier = Modifier.weight(1f)) { Text("Scroll ↓") }
+                    OutlinedButton(onClick = { vm.sendUserMessage("scroll up") }, enabled = connected, modifier = Modifier.weight(1f)) { Text("Scroll ↑") }
+                    OutlinedButton(onClick = { vm.sendUserMessage("go back") }, enabled = connected, modifier = Modifier.weight(1f)) { Text("Back") }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { vm.sendUserMessage("open notifications") }, enabled = connected, modifier = Modifier.weight(1f)) { Text("Shade") }
+                    OutlinedButton(onClick = { vm.sendUserMessage("quick settings") }, enabled = connected, modifier = Modifier.weight(1f)) { Text("Quick") }
+                    OutlinedButton(onClick = { vm.sendUserMessage("recents") }, enabled = connected, modifier = Modifier.weight(1f)) { Text("Recents") }
                 }
             }
         }

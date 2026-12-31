@@ -98,17 +98,12 @@ object LocalDecider {
         return RiskAssessment(0.15f, false, "Routine navigation step.")
     }
 
-    /** Quickly checks if user's text looks like a direct UI automation / Pilot request. */
+    /** Quickly checks if user's text looks like a direct UI automation / Pilot request (English + Hindi + Hinglish). */
     fun looksLikePilotTask(text: String): Boolean {
         val lower = text.trim().lowercase()
         return lower.startsWith("pilot:") ||
             lower.startsWith("pilot ") ||
-            lower.contains("click ") ||
-            lower.contains("scroll down") ||
-            lower.contains("scroll up") ||
-            lower.contains("tap on ") ||
-            lower.contains("jaake ") ||
-            lower.contains("par click") ||
-            lower.contains("type ")
+            Regex("""\b(click|tap|press|scroll|swipe|open\s+.+\s+and\s+|go\s+to\s+.+\s+and\s+|type\s+|search\s+.+\s+in\s+|like\s+.+\s+post|add\s+\d+\s+and\s+\d+|multiply\s+\d+)\b""").containsMatchIn(lower) ||
+            Regex("""\b(jaake|jake|par\s+click|pe\s+click|pe\s+tap|par\s+tap|kholke|khol\s+ke|daba|dabao|mein\s+search|me\s+search|mein\s+jao|me\s+jao|like\s+karo|comment\s+karo)\b""").containsMatchIn(lower)
     }
 }

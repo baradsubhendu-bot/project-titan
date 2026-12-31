@@ -1,7 +1,13 @@
 package com.titan.assistant.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -156,6 +162,34 @@ fun HudHomeScreen(
     var activeTab by remember { mutableStateOf(HubTab.CHAT) }
     var talked by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    var micGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+
+    val startVoiceListen = {
+        vm.voiceEngine.startListening(
+            localeTag = prefs.voiceLanguage,
+            onResult = { spoken ->
+                talked = true
+                if (pilotArmed) {
+                    vm.runPilotGoal(spoken)
+                    pilotArmed = false
+                } else {
+                    vm.sendUserMessage(spoken, speakReply = true)
+                }
+            },
+            onError = { /* reflected in orb state */ },
+        )
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micGranted = granted
+        if (granted) startVoiceListen()
+    }
+
     LaunchedEffect(effectiveState) {
         if (effectiveState == VoiceState.PROCESSING || effectiveState == VoiceState.SPEAKING) talked = true
     }
@@ -200,19 +234,11 @@ fun HudHomeScreen(
                 if (pilotBusy) vm.triggerEmergencyStop()
             }
             else -> {
-                vm.voiceEngine.startListening(
-                    localeTag = prefs.voiceLanguage,
-                    onResult = { spoken ->
-                        talked = true
-                        if (pilotArmed) {
-                            vm.runPilotGoal(spoken)
-                            pilotArmed = false
-                        } else {
-                            vm.sendUserMessage(spoken, speakReply = true)
-                        }
-                    },
-                    onError = { /* reflected in orb state */ },
-                )
+                if (!micGranted) {
+                    micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    startVoiceListen()
+                }
             }
         }
     }
@@ -431,6 +457,7 @@ fun HudHomeScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (!micGranted) HudPill("Allow Mic", Icons.Default.Mic) { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
                 HudPill("Vision AI", Icons.Default.CameraAlt) { onNavigate("vision") }
                 HudPill("Pilot: ${pilotMode.displayName}", Icons.Default.GpsFixed) { vm.cyclePilotMode() }
                 HudPill("Demo dry-run", Icons.Default.PlayArrow) { talked = true; vm.runDemoPilot() }

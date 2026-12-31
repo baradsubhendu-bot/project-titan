@@ -45,15 +45,32 @@ data class UiNodeSummary(
 )
 
 /**
- * Full-featured Android Accessibility Service for TITAN PILOT v3.0.
- * Combines:
- * - OpenUltron PilotService.kt (Apache-2.0 / OpenPhoneUse MIT): draggable overlay, Yes/No, Vol-Down x2, Teach/Replay, denylist
- * - Freefall (MIT): 3 modes (DRIVE / GUIDE / DRY_RUN), glowing target highlight ring overlay,
- *   LocalDecider offline risk gate, DoneProofVerifier, per-app notes injection, and Demo walkthrough
- * - Android 10 (API 29) & Low-RAM tuning: safe ACTION_IME_ENTER API guard, capped buffers, clean node reads
+ * Full-featured Android Accessibility Service for TITAN PILOT v4.0.
+ * Real phone-control parity with OpenUltron PilotService.kt (Apache-2.0 / OpenPhoneUse MIT)
+ * + Freefall (MIT) modes/highlight/LocalDecider/DoneProof + Android 10 (API 29) safety:
+ * - `rootInActiveWindow` fallback when `windows` is empty (critical for vivo FuntouchOS / Android 10)
+ * - Full `own()` + `pieces()` + `titled()` + `rows()` recursive label walking (no blank buttons!)
+ * - `firstApp()` auto-open + `node.refresh()` + `sameControls()` keypad optimization
+ * - Real scroll verification (`text != before`) + gesture swipe fallback (Reels/Shorts/WebView)
+ * - `performQuickNav()` instant zero-AI actions (`back`, `home`, `recents`, `notifications`, `quick_settings`, `scroll_down`, `scroll_up`)
+ * - Full `seek()` + `loading()` spinner wait + post-switch verification in `replayRoutine()`
+ * - Draggable overlay bar + glowing target highlight ring + Yes/No + STOP + Volume Down x2 killswitch
  */
 class PilotAccessibilityService : AccessibilityService() {
-    private class NodeItem(val node: AccessibilityNodeInfo, val label: String, val pkg: String, val code: String, val isCheckable: Boolean, val isChecked: Boolean)
+    private class NodeItem(
+        val node: AccessibilityNodeInfo,
+        val label: String,
+        val pkg: String,
+        val code: String,
+        val isCheckable: Boolean,
+        val isChecked: Boolean,
+        val title: String = "",
+    ) {
+        var row: List<String> = emptyList()
+        var switchNode: AccessibilityNodeInfo? = null
+        val near: String by lazy { LessonsMatcher.nearMarkers(row) }
+    }
+
     private class ScreenSnapshot(val pkg: String, val text: String, val items: List<NodeItem>)
     private class PilotHalted(reason: String) : Exception(reason)
 
@@ -67,6 +84,7 @@ class PilotAccessibilityService : AccessibilityService() {
     @Volatile private var stopReason = ""
     @Volatile private var running = false
     @Volatile private var learning = false
+    @Volatile private var lastRecordedPkg = ""
 
     private val recordedSteps = mutableListOf<TaughtAct>()
     private val _isRecordingRoutine = MutableStateFlow(false)
@@ -102,15 +120,25 @@ class PilotAccessibilityService : AccessibilityService() {
         val ev = event ?: return
         if (!learning) return
         val pkg = ev.packageName?.toString().orEmpty()
-        if (pkg == packageName || PilotRules.isBlockedApp(pkg)) return
+        if (pkg.isBlank() || pkg == packageName || PilotRules.isBlockedApp(pkg)) return
         val src = ev.source
         if (ev.isPassword || src?.isPassword == true) return
         val label = ev.text.joinToString(" ").ifBlank { ev.contentDescription?.toString().orEmpty() }
         val code = src?.viewIdResourceName?.substringAfterLast('/').orEmpty()
         when (ev.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (pkg != lastRecordedPkg && isLaunchablePackage(pkg)) {
+                    lastRecordedPkg = pkg
+                    synchronized(recordedSteps) {
+                        LessonsMatcher.recordStep(recordedSteps, TaughtAct("open", pkg, appLabel(pkg)))
+                    }
+                    showOverlay("Recorded ${recordedSteps.size}: Open ${appLabel(pkg)}", listOf("STOP"))
+                }
+            }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                val checkedAfter = if (src?.isCheckable == true) src.isChecked else null
                 synchronized(recordedSteps) {
-                    if (LessonsMatcher.recordStep(recordedSteps, TaughtAct("click", pkg, label, code))) {
+                    if (LessonsMatcher.recordStep(recordedSteps, TaughtAct("click", pkg, label, code, on = checkedAfter))) {
                         showOverlay("Recorded ${recordedSteps.size}: Tap ${label.ifBlank { code }}", listOf("STOP"))
                     }
                 }
@@ -142,8 +170,38 @@ class PilotAccessibilityService : AccessibilityService() {
         if (!running) hideOverlay()
     }
 
+    /** Instant zero-AI phone navigation (works on Android 10 / vivo 1929 in <50ms). */
+    fun performQuickNav(action: String): String = when (action) {
+        "back" -> if (performGlobalAction(GLOBAL_ACTION_BACK)) "Went back." else "Could not go back."
+        "home" -> if (performGlobalAction(GLOBAL_ACTION_HOME)) "Went home." else "Could not go home."
+        "recents" -> if (performGlobalAction(GLOBAL_ACTION_RECENTS)) "Opened recent apps." else "Could not open recents."
+        "notifications" -> if (performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)) "Opened notifications." else "Could not open notifications."
+        "quick_settings" -> if (performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)) "Opened quick settings." else "Could not open quick settings."
+        "scroll_down" -> {
+            val ok = quickSwipe(up = false)
+            if (ok) "Scrolled down." else "Could not scroll down."
+        }
+        "scroll_up" -> {
+            val ok = quickSwipe(up = true)
+            if (ok) "Scrolled up." else "Could not scroll up."
+        }
+        else -> "Unsupported nav action."
+    }
+
+    private fun quickSwipe(up: Boolean): Boolean {
+        val snap = runCatching { readScreenOnce() }.getOrNull()
+        val scrollable = snap?.items?.firstOrNull { it.node.isScrollable }?.node
+        val actionId = (if (up) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN).id
+        if (scrollable != null && scrollable.performAction(actionId)) return true
+        val h = resources.displayMetrics.heightPixels.toFloat()
+        val w = resources.displayMetrics.widthPixels.toFloat()
+        val (fromY, toY) = if (up) h * 0.30f to h * 0.72f else h * 0.74f to h * 0.28f
+        return dispatchGesturePath(Path().apply { moveTo(w / 2f, fromY); lineTo(w / 2f, toY) }, 420)
+    }
+
     fun startRecordingRoutine() {
         synchronized(recordedSteps) { recordedSteps.clear() }
+        lastRecordedPkg = ""
         learning = true
         _isRecordingRoutine.value = true
         showOverlay("Teach mode: perform your task, then tap Stop Teach in Titan.", listOf("STOP"))
@@ -157,12 +215,7 @@ class PilotAccessibilityService : AccessibilityService() {
         return synchronized(recordedSteps) { recordedSteps.toList() }
     }
 
-    /**
-     * Executes a Pilot goal in DRIVE, GUIDE, or DRY_RUN mode.
-     * - DRIVE: performs taps/typing/scrolling with LocalDecider + Yes/No safety gate + DoneProofVerifier.
-     * - GUIDE: NEVER clicks — draws a glowing highlight ring + bubble on the exact target element.
-     * - DRY_RUN: NEVER clicks — plans and logs exact steps safely.
-     */
+    /** Executes a Pilot goal in DRIVE, GUIDE, or DRY_RUN mode. */
     fun runGoal(
         goal: String,
         mode: PilotMode = PilotMode.DRIVE,
@@ -179,14 +232,34 @@ class PilotAccessibilityService : AccessibilityService() {
         var doubted = false
 
         val result = try {
+            // Auto-open the first installed app mentioned in the request (OpenUltron PilotService.firstApp parity!)
+            if (mode == PilotMode.DRIVE) {
+                val installedLabels = packageManager.queryIntentActivities(
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0,
+                ).map { it.loadLabel(packageManager).toString() }
+                PilotRules.firstApp(goal, installedLabels)?.let { app ->
+                    showOverlay("Opening $app…", listOf("STOP"))
+                    val res = openApp(app)
+                    val line = "open \"$app\" -> $res"
+                    did.add(line)
+                    onLog(line)
+                    settleScreen()
+                }
+            }
+
             var finalMessage: String? = null
             val maxRounds = if (mode == PilotMode.DRY_RUN) 4 else MAX_ROUNDS
             rounds@ for (round in 1..maxRounds) {
                 ensureSafe()
                 showOverlay("${mode.displayName} · Step $round: reading screen…", listOf("STOP"))
-                val screen = readScreenWithRetry()
+                var screen = readScreenWithRetry()
                 if (screen.items.isEmpty() && screen.pkg != packageName) {
-                    throw PilotHalted("Cannot inspect this screen (Android keeps password/private screens hidden).")
+                    throw PilotHalted(
+                        if (did.isEmpty() && screen.pkg.isEmpty())
+                            "Android isn't showing the screen. Switch Titan Pilot OFF and ON in Accessibility settings."
+                        else
+                            "Cannot inspect this screen (Android keeps password/private screens hidden).",
+                    )
                 }
                 val fgLabel = appLabel(screen.pkg)
                 val fgNotes = appNotes.entries.firstOrNull {
@@ -194,14 +267,13 @@ class PilotAccessibilityService : AccessibilityService() {
                         it.key.equals(fgLabel, ignoreCase = true) ||
                         fgLabel.contains(it.key, ignoreCase = true)
                 }?.value.orEmpty()
-
                 val notesBlock = if (fgNotes.isNotEmpty()) {
                     "\n\nPer-app notes for $fgLabel (never override safety confirmations):\n" + fgNotes.joinToString("\n") { "- $it" }
                 } else ""
 
                 showOverlay("${mode.displayName} · Step $round: planning…", listOf("STOP"))
                 val userPrompt = "Mode: ${mode.displayName}\nRequest: $goal$notesBlock\n\nDone so far:\n" +
-                    "${did.takeLast(10).joinToString("\n").ifBlank { "(nothing yet)" }}\n\nScreen now:\n${screen.text}"
+                    "${did.takeLast(12).joinToString("\n").ifBlank { "(nothing yet)" }}\n\nScreen now:\n${screen.text}"
                 val reply = askAi(PILOT_SYSTEM_PROMPT, userPrompt)
                     ?: throw PilotHalted("AI provider did not answer. Check your key in Settings → AI Keys.")
 
@@ -238,7 +310,7 @@ class PilotAccessibilityService : AccessibilityService() {
                     onLog(logLine)
                     acted = true
                     if (mode == PilotMode.DRY_RUN) {
-                        SystemClock.sleep(600)
+                        SystemClock.sleep(550)
                         if (did.size >= 4) {
                             finalMessage = "Dry-run complete (${did.size} planned steps previewed, nothing clicked)."
                             break@rounds
@@ -247,8 +319,13 @@ class PilotAccessibilityService : AccessibilityService() {
                         SystemClock.sleep(1600)
                     } else {
                         settleScreen()
+                        if (step.cmd == "type" || step.cmd == "wait") continue
+                        if (step.cmd == "open" || step.cmd == "scroll" || step.cmd == "press") break
+                        // Re-read after click; keep going only if keypad controls stayed identical (OpenUltron optimization!)
+                        val now = readScreenWithRetry()
+                        if (now.pkg != screen.pkg || !PilotRules.sameControls(screen.items.map { it.label }, now.items.map { it.label })) break
+                        screen = now
                     }
-                    if (step.cmd == "open" || step.cmd == "scroll" || step.cmd == "press") break
                 }
                 if (!acted) throw PilotHalted("Could not determine the next safe step. Stopping.")
             }
@@ -267,11 +344,11 @@ class PilotAccessibilityService : AccessibilityService() {
         return result
     }
 
-    /** Offline scripted demo walkthrough inspired by Freefall `fake:demo` — zero key, zero clicks. */
+    /** Offline scripted demo walkthrough inspired by Freefall `fake:demo`. */
     fun runDemoWalkthrough(onLog: (String) -> Unit = {}): String {
         val steps = listOf(
-            "1/3 [Demo · Dry-run] Reading current screen safely (passwords & OTPs redacted) -> ok",
-            "2/3 [Demo · Dry-run] LocalDecider risk check: scroll down = 0.15 (safe, no prompt needed)",
+            "1/3 [Demo · Dry-run] Reading screen safely (passwords & OTPs redacted) -> ok",
+            "2/3 [Demo · Dry-run] LocalDecider risk check: scroll down = 0.15 (safe)",
             "3/3 [Demo · Dry-run] Would draw highlight ring & scroll down — zero touches injected!",
         )
         steps.forEach {
@@ -283,53 +360,63 @@ class PilotAccessibilityService : AccessibilityService() {
         return "Demo dry-run finished! Zero API key used, zero touches injected. Switch Pilot to Guide or Drive when ready."
     }
 
-    /** Replays a recorded Teach-a-Routine sequence without any AI call. */
+    /** Replays a recorded Teach-a-Routine sequence with `seek()` spinner wait & switch verification. */
     fun replayRoutine(name: String, steps: List<TaughtAct>, mode: PilotMode = PilotMode.DRIVE): String {
         if (!claimRun()) return "Pilot is already running. Press STOP first."
+        var at = 0
         val result = try {
-            steps.forEachIndexed { idx, act ->
+            for (act in steps) {
+                at++
                 ensureSafe()
-                showOverlay("${mode.displayName} ${idx + 1}/${steps.size}: ${act.cmd} ${LessonsMatcher.friendlyName(act)}", listOf("STOP"))
+                showOverlay("${mode.displayName} $at/${steps.size}: ${act.cmd} ${LessonsMatcher.friendlyName(act)}", listOf("STOP"))
                 if (PilotRules.isBlockedApp(act.pkg)) throw PilotHalted("Blocked sensitive app (${act.pkg}).")
                 if (mode == PilotMode.DRY_RUN) {
-                    SystemClock.sleep(650)
-                    return@forEachIndexed
+                    SystemClock.sleep(550)
+                    continue
                 }
                 when (act.cmd) {
                     "open" -> if (mode == PilotMode.DRIVE) openApp(act.pkg)
                     "press" -> if (mode == PilotMode.DRIVE) performGlobalAction(if (act.text == "home") GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK)
                     "click" -> {
-                        val screen = readScreenWithRetry()
-                        val spots = screen.items.map { ScreenSpot(it.pkg, it.label, it.code, it.node.isEditable) }
-                        val (hit, problem) = LessonsMatcher.findMatch(spots, act)
-                        if (hit == null) throw PilotHalted("$problem Stopped at step ${idx + 1}.")
-                        val item = screen.items[hit]
-                        showHighlightForNode(item.node, "${idx + 1}. Tap ${item.label.ifBlank { item.code }}")
+                        val (item, _, problem) = seekNode(act)
+                        if (item == null) throw PilotHalted("$problem Stopped at step $at.")
+                        showHighlightForNode(item.node, "$at. Tap ${item.label.ifBlank { item.code }}")
                         if (mode == PilotMode.GUIDE) {
-                            SystemClock.sleep(2400)
+                            SystemClock.sleep(2200)
                         } else {
+                            if (act.on != null && item.switchNode?.isChecked == act.on) continue
                             val risk = LocalDecider.assessRisk("click ${item.label}", item.label, item.code, name)
                             if (risk.requiresConfirm && !askYesNo("${risk.reason}\nTap '${item.label}'?")) {
                                 throw PilotHalted("Cancelled by you.")
                             }
-                            if (!tapNode(item.node)) throw PilotHalted("Tap failed at step ${idx + 1}.")
+                            if (!item.node.refresh() || !tapNode(item.node)) throw PilotHalted("Tap failed at step $at.")
                         }
                     }
                     "type" -> {
-                        val screen = readScreenWithRetry()
-                        val spots = screen.items.map { ScreenSpot(it.pkg, it.label, it.code, it.node.isEditable) }
-                        val (hit, problem) = LessonsMatcher.findMatch(spots, act)
-                        if (hit == null) throw PilotHalted("$problem Stopped at step ${idx + 1}.")
-                        val item = screen.items[hit]
-                        showHighlightForNode(item.node, "${idx + 1}. Type \"${act.text.take(24)}\"")
+                        val (item, _, problem) = seekNode(act)
+                        if (item == null) throw PilotHalted("$problem Stopped at step $at.")
+                        showHighlightForNode(item.node, "$at. Type \"${act.text.take(24)}\"")
                         if (mode == PilotMode.GUIDE) {
-                            SystemClock.sleep(2400)
+                            SystemClock.sleep(2200)
                         } else {
+                            SystemClock.sleep(600)
+                            ensureSafe()
                             typeInto(item.node, act.text)
                         }
                     }
                 }
                 if (mode == PilotMode.DRIVE) settleScreen()
+            }
+            // Verify final switch state if recorded (OpenUltron parity!)
+            if (mode == PilotMode.DRIVE) {
+                steps.lastOrNull()?.takeIf { it.on != null }?.let { last ->
+                    val now = readScreenOnce()
+                    val spots = now.items.map { ScreenSpot(it.pkg, it.label, it.code, it.node.isEditable, it.title, it.near) }
+                    val idx = LessonsMatcher.findMatch(spots, last).first
+                    if (idx != null && now.items[idx].switchNode?.isChecked == !last.on!!) {
+                        throw PilotHalted("Tapped \"${LessonsMatcher.friendlyName(last)}\", but it stayed ${if (last.on) "OFF" else "ON"}.")
+                    }
+                }
             }
             "Completed taught routine ($name) in ${mode.displayName} mode."
         } catch (e: PilotHalted) {
@@ -341,6 +428,41 @@ class PilotAccessibilityService : AccessibilityService() {
         showOverlay(result, null)
         mainHandler.postDelayed({ if (!running) hideOverlay() }, 5500)
         return result
+    }
+
+    /** Waits for target element (longer while ProgressBar is visible), then scrolls down up to 6 times. */
+    private fun seekNode(act: TaughtAct): Triple<NodeItem?, ScreenSnapshot, String> {
+        val start = SystemClock.uptimeMillis()
+        var scrolls = 0
+        var lastProblem = "Element not found."
+        var screen = readScreenOnce()
+        while (true) {
+            ensureSafe()
+            screen = readScreenOnce()
+            val spots = screen.items.map { ScreenSpot(it.pkg, it.label, it.code, it.node.isEditable, it.title, it.near) }
+            val (idx, problem) = LessonsMatcher.findMatch(spots, act)
+            if (idx != null) return Triple(screen.items[idx], screen, "")
+            lastProblem = problem
+            val waited = SystemClock.uptimeMillis() - start
+            val isLoading = hasProgressBar(rootInActiveWindow)
+            if (waited < 4_000 || (waited < 12_000 && isLoading)) {
+                SystemClock.sleep(300)
+                continue
+            }
+            if (scrolls++ >= 6 || screen.pkg != act.pkg || screen.items.none { it.node.isScrollable }) break
+            performScroll(up = false, screen = screen)
+            settleScreen()
+        }
+        return Triple(null, screen, lastProblem)
+    }
+
+    private fun hasProgressBar(node: AccessibilityNodeInfo?, depth: Int = 0): Boolean {
+        if (node == null || depth > 20 || !node.isVisibleToUser) return false
+        if (node.className?.contains("ProgressBar") == true) return true
+        for (i in 0 until node.childCount) {
+            if (hasProgressBar(node.getChild(i), depth + 1)) return true
+        }
+        return false
     }
 
     private fun claimRun(): Boolean = synchronized(this) {
@@ -372,30 +494,66 @@ class PilotAccessibilityService : AccessibilityService() {
         ensureSafe()
         val items = mutableListOf<NodeItem>()
         val sb = StringBuilder()
+        val seen = mutableSetOf<String>()
         var frontPkg = ""
-        for (w in windows) {
+
+        val winList = runCatching { windows }.getOrDefault(emptyList())
+        for (w in winList) {
             if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
             val root = w.root ?: continue
             val pkg = root.packageName?.toString().orEmpty()
             if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION && !w.isActive) continue
-            if (PilotRules.isBlockedApp(pkg)) throw PilotHalted("Blocked sensitive app ($pkg).")
+            if (PilotRules.isBlockedApp(pkg, appLabel(pkg))) throw PilotHalted("Blocked sensitive app ($pkg).")
             if (frontPkg.isEmpty() || w.isActive) frontPkg = pkg
             if (pkg == packageName) {
                 sb.append("(Project Titan is in front — open the target app first)\n")
                 continue
             }
             sb.append("App: ").append(appLabel(pkg)).append('\n')
-            walkNodes(root, pkg, items, sb)
+            walkNodes(root, pkg, items, sb, seen)
         }
-        return ScreenSnapshot(frontPkg, sb.toString().take(6500), items)
+
+        // CRITICAL Android 10 / vivo FuntouchOS fallback: when `windows` returns empty, use `rootInActiveWindow`!
+        if (items.isEmpty()) {
+            val activeRoot = rootInActiveWindow
+            if (activeRoot != null) {
+                val pkg = activeRoot.packageName?.toString().orEmpty()
+                if (pkg.isNotEmpty() && pkg != packageName) {
+                    if (PilotRules.isBlockedApp(pkg, appLabel(pkg))) throw PilotHalted("Blocked sensitive app ($pkg).")
+                    frontPkg = pkg
+                    sb.clear()
+                    sb.append("App: ").append(appLabel(pkg)).append('\n')
+                    walkNodes(activeRoot, pkg, items, sb, seen)
+                }
+            }
+        }
+        if (sb.isEmpty()) sb.append("(this screen shows no readable buttons or text)")
+        return ScreenSnapshot(frontPkg, sb.toString().take(7500), items)
     }
 
-    private fun walkNodes(node: AccessibilityNodeInfo?, pkg: String, items: MutableList<NodeItem>, sb: StringBuilder) {
+    /** Full OpenUltron-style recursive walk with child labels (`pieces`), `titled`, `rows`, states. */
+    private fun walkNodes(
+        node: AccessibilityNodeInfo?,
+        pkg: String,
+        items: MutableList<NodeItem>,
+        sb: StringBuilder,
+        seen: MutableSet<String>,
+        row: MutableList<String>? = null,
+    ) {
         if (node == null || !node.isVisibleToUser || items.size >= MAX_VISIBLE_NODES) return
-        val label = (node.contentDescription?.takeIf { it.isNotBlank() } ?: node.text)?.toString()?.trim()?.take(90).orEmpty()
-        val code = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
-        if (node.isClickable || node.isEditable || node.isCheckable || node.isScrollable) {
-            items.add(NodeItem(node, label, pkg, code, node.isCheckable, node.isChecked))
+        val ownLabel = ownText(node)
+        if (ownLabel.isNotEmpty()) row?.add(ownLabel)
+        val interactive = node.isClickable || node.isEditable || node.isCheckable
+        var addedItem: NodeItem? = null
+        if (interactive || node.isScrollable) {
+            val parts = if (interactive && ownLabel.isEmpty()) childPieces(node) else emptyList()
+            val label = ownLabel.ifEmpty { parts.joinToString(", ").take(140) }
+            val code = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            val title = if (parts.size > 1) findAndroidTitle(node) ?: parts[0] else parts.firstOrNull().orEmpty()
+            val item = NodeItem(node, label, pkg, code, node.isCheckable, node.isChecked, title)
+            addedItem = item
+            row?.let { item.row = it }
+            items.add(item)
             val kind = when {
                 node.isEditable -> "field"
                 node.isCheckable -> "switch"
@@ -403,13 +561,73 @@ class PilotAccessibilityService : AccessibilityService() {
                 else -> "scroll"
             }
             sb.append("#${items.size} $kind \"${PilotRules.redactScreenText(label.ifBlank { code })}\"")
-            if (node.isCheckable) sb.append(if (node.isChecked) " (on)" else " (off)")
             if (node.isPassword) sb.append(" (password)")
+            else if (node.isEditable && !node.text.isNullOrEmpty() && !(Build.VERSION.SDK_INT >= 26 && node.isShowingHintText)) {
+                sb.append(" = \"${PilotRules.redactScreenText(node.text.toString().take(120))}\"")
+            }
+            if (node.isCheckable) sb.append(if (node.isChecked) " (on)" else " (off)")
+            if (node.isSelected) sb.append(" selected")
+            if (!node.isEnabled) sb.append(" greyed-out")
             sb.append('\n')
-        } else if (label.isNotBlank()) {
-            sb.append("text \"${PilotRules.redactScreenText(label)}\"\n")
+            if (label.isNotEmpty()) seen.add(label)
+        } else if (ownLabel.isNotEmpty() && seen.none { ownLabel in it }) {
+            sb.append("text \"${PilotRules.redactScreenText(ownLabel)}\"\n")
         }
-        for (i in 0 until node.childCount) walkNodes(node.getChild(i), pkg, items, sb)
+
+        val startIdx = items.size
+        val isList = row == null && (node.collectionInfo != null || node.className?.let { it.endsWith("RecyclerView") || it.endsWith("ListView") } == true)
+        if (isList) {
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                walkNodes(child, pkg, items, sb, seen, if (isFullScreenPage(child)) null else mutableListOf())
+            }
+        } else {
+            for (i in 0 until node.childCount) {
+                walkNodes(node.getChild(i), pkg, items, sb, seen, row)
+            }
+        }
+        addedItem?.switchNode = if (node.isCheckable) node else items.subList(startIdx, items.size).filter { it.isCheckable }.singleOrNull()?.node
+    }
+
+    private fun isFullScreenPage(node: AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        return r.height() > resources.displayMetrics.heightPixels * 0.7f
+    }
+
+    private fun ownText(n: AccessibilityNodeInfo): String {
+        val hint = if (Build.VERSION.SDK_INT >= 26) n.hintText else null
+        val words = if (n.isEditable) {
+            n.contentDescription ?: hint ?: if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText) n.text else null
+        } else {
+            n.contentDescription?.takeIf { it.isNotBlank() } ?: n.text
+        }
+        return words?.toString()?.replace(Regex("\\s+"), " ")?.trim()?.take(110).orEmpty()
+    }
+
+    private fun childPieces(n: AccessibilityNodeInfo, depth: Int = 0): List<String> {
+        if (depth > 4) return emptyList()
+        val parts = mutableListOf<String>()
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            if (c.isVisibleToUser && !c.isPassword) {
+                val t = ownText(c)
+                if (t.isNotEmpty()) parts.add(t) else parts.addAll(childPieces(c, depth + 1))
+            }
+        }
+        return parts
+    }
+
+    private fun findAndroidTitle(n: AccessibilityNodeInfo, depth: Int = 0): String? {
+        if (depth > 4) return null
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            if (c.viewIdResourceName == "android:id/title" && c.isVisibleToUser) {
+                ownText(c).ifEmpty { null }?.let { return it }
+            }
+            findAndroidTitle(c, depth + 1)?.let { return it }
+        }
+        return null
     }
 
     private fun executeStepForMode(
@@ -428,7 +646,7 @@ class PilotAccessibilityService : AccessibilityService() {
             return when (s.cmd) {
                 "click", "type" -> {
                     val idx = if (s.cmd == "type") s.id?.minus(1) else PilotRules.pickControlIndex(
-                        screen.items.map { PilotRules.redactScreenText(it.label.ifBlank { it.code }) }, s.id, s.text
+                        screen.items.map { PilotRules.redactScreenText(it.label.ifBlank { it.code }) }, s.id, s.text,
                     ).first
                     val item = idx?.let { screen.items.getOrNull(it) }
                     if (item != null) {
@@ -449,9 +667,12 @@ class PilotAccessibilityService : AccessibilityService() {
         return when (s.cmd) {
             "open" -> openApp(s.text)
             "click" -> {
-                val (idx, err) = PilotRules.pickControlIndex(screen.items.map { PilotRules.redactScreenText(it.label.ifBlank { it.code }) }, s.id, s.text)
+                val (idx, err) = PilotRules.pickControlIndex(
+                    screen.items.map { PilotRules.redactScreenText(it.label.ifBlank { it.code }) }, s.id, s.text,
+                )
                 if (idx == null) err else {
                     val item = screen.items[idx]
+                    if (!item.node.refresh() || !item.node.isVisibleToUser) return "#${s.id} moved — reading screen again"
                     if (item.node.isPassword) "Refused: password field"
                     else {
                         showHighlightForNode(item.node, item.label.ifBlank { item.code })
@@ -461,7 +682,7 @@ class PilotAccessibilityService : AccessibilityService() {
                             throw PilotHalted("Cancelled by user before risky tap.")
                         }
                         if (item.isCheckable) toggledLabels.add(item.label.ifBlank { item.code })
-                        val ok = tapNode(item.node)
+                        val ok = item.node.refresh() && tapNode(item.node)
                         hideHighlightRing()
                         if (ok) "tapped \"${item.label.ifBlank { item.code }}\"" else "tap failed"
                     }
@@ -469,12 +690,14 @@ class PilotAccessibilityService : AccessibilityService() {
             }
             "type" -> {
                 val item = s.id?.let { screen.items.getOrNull(it - 1) } ?: return "no field #${s.id}"
+                if (!item.node.refresh()) return "field disappeared"
                 showHighlightForNode(item.node, "Typing…")
                 val risk = LocalDecider.assessRisk("type \"${s.text}\"", item.label, item.code, goal)
                 if (risk.requiresConfirm && !askYesNo("${risk.reason}\nType into \"${item.label}\"?")) {
                     throw PilotHalted("Cancelled by user before typing.")
                 }
                 val res = typeInto(item.node, s.text)
+                item.node.refresh()
                 val after = item.node.text?.toString().orEmpty()
                 typedPairs.add(s.text to after)
                 hideHighlightRing()
@@ -485,12 +708,22 @@ class PilotAccessibilityService : AccessibilityService() {
                 "home" -> if (performGlobalAction(GLOBAL_ACTION_HOME)) "ok" else "failed"
                 "notifications" -> if (performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)) "ok" else "failed"
                 "enter" -> {
-                    // API 29 (Android 10) safe guard: ACTION_IME_ENTER requires Android 11 (API 30)
+                    val focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    if (focus == null || focus.isPassword) return "no safe input focused"
+                    if (!PilotRules.isEnterSafe(ownText(focus), focus.viewIdResourceName.orEmpty()) &&
+                        !askYesNo("Press Enter in ${appLabel(focus.packageName?.toString().orEmpty())}? It may send this.")
+                    ) {
+                        throw PilotHalted("Cancelled before Enter.")
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                        if (focus != null && !focus.isPassword && focus.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) "ok" else "enter failed"
+                        if (focus.refresh() && focus.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) "ok" else "enter failed"
                     } else {
-                        "Android 10 does not expose IME Enter action — please tap Search/Enter on keyboard"
+                        // Android 10 fallback: look for an obvious Search/Go button on screen
+                        val goBtn = screen.items.firstOrNull {
+                            it.node.isClickable && Regex("""^(search|go|done|next|submit|enter|खोज)$""", RegexOption.IGNORE_CASE).matches(it.label.trim())
+                        }
+                        if (goBtn != null && tapNode(goBtn.node)) "tapped \"${goBtn.label}\""
+                        else "Android 10: tap Search/Enter on keyboard"
                     }
                 }
                 else -> "ignored"
@@ -521,14 +754,27 @@ class PilotAccessibilityService : AccessibilityService() {
     }
 
     private fun performScroll(up: Boolean, screen: ScreenSnapshot): String {
-        val target = screen.items.firstOrNull { it.node.isScrollable }?.node
+        val target = screen.items.filter { it.node.isScrollable }.maxByOrNull {
+            val r = Rect(); it.node.getBoundsInScreen(r); r.width() * r.height()
+        }?.node
         val actionId = (if (up) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN).id
-        if (target != null && target.performAction(actionId)) return "ok"
-        val h = resources.displayMetrics.heightPixels.toFloat()
-        val w = resources.displayMetrics.widthPixels.toFloat()
-        val (fromY, toY) = if (up) h * 0.30f to h * 0.72f else h * 0.72f to h * 0.30f
-        val path = Path().apply { moveTo(w / 2f, fromY); lineTo(w / 2f, toY) }
-        return if (dispatchGesturePath(path, 520)) "ok" else "scroll failed"
+        if (target != null && target.actionList.any { it.id == actionId } && target.performAction(actionId)) {
+            if (target.className?.contains("WebView") == true) {
+                repeat(2) { SystemClock.sleep(150); target.performAction(actionId) }
+            }
+            settleScreen()
+            if (readScreenOnce().text != screen.text) return "ok"
+        }
+        // Fallback finger swipe for Shorts/Reels/TikTok/WebView
+        val r = Rect().also { target?.getBoundsInScreen(it) }
+        if (r.isEmpty) r.set(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        val x = r.exactCenterX()
+        val (fromY, toY) = if (up) r.top + r.height() * 0.28f to r.top + r.height() * 0.75f else r.top + r.height() * 0.75f to r.top + r.height() * 0.28f
+        if (dispatchGesturePath(Path().apply { moveTo(x, fromY); lineTo(x, toY) }, 500)) {
+            settleScreen()
+            if (readScreenOnce().text != screen.text) return "ok"
+        }
+        return if (target == null) "nothing scrolls here" else "it doesn't scroll further"
     }
 
     private fun dispatchGesturePath(path: Path, durationMs: Long): Boolean {
@@ -564,6 +810,9 @@ class PilotAccessibilityService : AccessibilityService() {
         return "ok"
     }
 
+    private fun isLaunchablePackage(pkg: String): Boolean =
+        packageManager.getLaunchIntentForPackage(pkg) != null
+
     private fun settleScreen() {
         val start = SystemClock.uptimeMillis()
         SystemClock.sleep(240)
@@ -580,7 +829,6 @@ class PilotAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    /** Freefall Companion / Guide ring: non-touchable glowing box around target control. */
     private fun showHighlightForNode(node: AccessibilityNodeInfo, label: String) {
         val rect = Rect()
         node.getBoundsInScreen(rect)

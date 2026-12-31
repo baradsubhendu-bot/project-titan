@@ -32,6 +32,8 @@ import com.titan.core.pilot.PilotAccessibilityService
 import com.titan.core.pilot.PilotMode
 import com.titan.core.pilot.QueueTaskStatus
 import com.titan.core.pilot.TaskQueueItem
+import com.titan.core.pilot.TaughtAct
+import com.titan.core.pilot.TaughtRoutineCodec
 import com.titan.core.planner.DeterministicPlanner
 import com.titan.core.planner.PlanTask
 import com.titan.core.planner.ReminderScheduler
@@ -268,8 +270,19 @@ class TitanViewModel @Inject constructor(
             return
         }
 
-        // 2. Instant zero-API-call command engine
+        // 2. Instant zero-API-call command engine (OpenUltron CommandPlugin + Freefall instant.py + Hinglish)
         InstantCommandParser.parse(trimmed)?.let { cmd ->
+            if (cmd is com.titan.core.commands.InstantCommand.PhoneNav) {
+                val svc = PilotAccessibilityService.instance
+                val reply = if (svc == null) {
+                    "Enable 'Titan Pilot' in Accessibility settings to scroll, go back, or open notifications."
+                } else {
+                    svc.performQuickNav(cmd.action)
+                }
+                appendMessage("assistant", reply, providerId = "pilot-nav")
+                if (speakReply) speak(reply)
+                return
+            }
             val res = commandExecutor.execute(cmd, Origin.OWNER)
             val reply = when (res) {
                 is TitanResult.Success -> res.data
@@ -349,6 +362,14 @@ class TitanViewModel @Inject constructor(
             }
             appendMessage("assistant", reply, providerId = "planner")
             if (speakReply) speak(reply)
+            return
+        }
+
+        // 2b. Auto-route natural UI automation / phone-control phrasing directly to Pilot!
+        if (PilotAccessibilityService.instance != null && LocalDecider.looksLikePilotTask(trimmed)) {
+            val mode = PilotMode.fromStored(preferences.value.pilotMode)
+            appendMessage("assistant", "Pilot (${mode.displayName}) starting: $trimmed", providerId = "pilot")
+            runPilotGoal(trimmed, mode)
             return
         }
 
@@ -655,7 +676,50 @@ class TitanViewModel @Inject constructor(
         }
     }
 
+    fun saveTaughtRoutine(name: String, steps: List<TaughtAct>) {
+        if (name.isBlank() || steps.isEmpty()) {
+            _statusBanner.value = "Provide a name and record at least 1 step."
+            return
+        }
+        viewModelScope.launch {
+            db.routineDao().upsert(
+                RoutineEntity(
+                    id = TitanCrypto.newId("lrn"),
+                    name = name.trim(),
+                    triggerPhrase = name.trim(),
+                    kind = "TAUGHT_PILOT",
+                    stepsJson = TaughtRoutineCodec.encode(steps),
+                    createdAtMs = System.currentTimeMillis(),
+                ),
+            )
+            _statusBanner.value = "Saved taught routine '${name.trim()}' (${steps.size} steps)."
+        }
+    }
+
     fun runRoutine(routine: RoutineEntity) {
+        if (routine.kind == "TAUGHT_PILOT") {
+            val svc = PilotAccessibilityService.instance
+            if (svc == null) {
+                _statusBanner.value = "Enable 'Titan Pilot' in Accessibility settings to replay '${routine.name}'."
+                return
+            }
+            val steps = TaughtRoutineCodec.decode(routine.stepsJson)
+            if (steps.isEmpty()) {
+                _statusBanner.value = "No valid steps found in '${routine.name}'."
+                return
+            }
+            val mode = PilotMode.fromStored(preferences.value.pilotMode)
+            _pilotBusy.value = true
+            _pilotLogs.value = listOf("Replaying taught routine '${routine.name}' (${steps.size} steps, ${mode.displayName})")
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = svc.replayRoutine(routine.name, steps, mode)
+                _pilotLogs.value = (_pilotLogs.value + "RESULT: $res").takeLast(60)
+                appendMessage("assistant", res, providerId = "lesson")
+                logToRoom("PILOT_REPLAY", "pilot.replay", res, routine.name)
+                _pilotBusy.value = false
+            }
+            return
+        }
         val steps = routine.stepsJson.split(",").map { it.trim() }.filter { it.isNotBlank() }
         val log = mutableListOf<String>()
         for (step in steps) {
