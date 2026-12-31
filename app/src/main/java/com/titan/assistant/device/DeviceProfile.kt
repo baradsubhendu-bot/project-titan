@@ -1,4 +1,4 @@
-package com.titan.core.common
+package com.titan.assistant.device
 
 import android.app.ActivityManager
 import android.content.Context
@@ -32,7 +32,7 @@ data class DeviceProfile(
     val orbParticleCount: Int get() = if (isLowRamDevice) 18 else 36
 
     val summaryLabel: String
-        get() = "$manufacturer $model · Android $androidRelease (API $sdkInt) · ${totalRamMb / 1000.0} GB RAM"
+        get() = "$manufacturer $model · Android $androidRelease (API $sdkInt) · ${"%.1f".format(totalRamMb / 1000.0)} GB RAM"
 
     val optimizationNote: String
         get() = buildString {

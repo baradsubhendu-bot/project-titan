@@ -12,7 +12,7 @@ import com.titan.core.ai.ProviderRegistry
 import com.titan.core.ai.TitanAiClient
 import com.titan.core.commands.InstantCommandExecutor
 import com.titan.core.commands.InstantCommandParser
-import com.titan.core.common.DeviceProfile
+import com.titan.assistant.device.DeviceProfile
 import com.titan.core.common.Origin
 import com.titan.core.common.TitanCrypto
 import com.titan.core.common.TitanResult
