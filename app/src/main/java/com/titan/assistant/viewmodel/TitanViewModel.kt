@@ -526,7 +526,15 @@ class TitanViewModel @Inject constructor(
         val id = TitanCrypto.newId("conv")
         val now = System.currentTimeMillis()
         viewModelScope.launch(Dispatchers.IO) {
-            db.conversationDao().upsertConversation(ConversationEntity(id, title.trim().ifBlank { "New Chat" }, now, now))
+            db.conversationDao().upsertConversation(
+                ConversationEntity(
+                    id = id,
+                    title = title.trim().ifBlank { "New Chat" },
+                    summary = "",
+                    createdAtMs = now,
+                    updatedAtMs = now,
+                ),
+            )
         }
         _activeConversationId.value = id
         _chatMessages.value = emptyList()
