@@ -14,8 +14,8 @@ android {
         applicationId = "com.titan.assistant"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "5.0.0"
+        versionCode = 6
+        versionName = "5.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

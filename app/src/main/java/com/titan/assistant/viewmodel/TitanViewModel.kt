@@ -165,6 +165,9 @@ class TitanViewModel @Inject constructor(
     private val _keyTestStatus = MutableStateFlow("")
     val keyTestStatus: StateFlow<String> = _keyTestStatus.asStateFlow()
 
+    private val _savedKeyPreviews = MutableStateFlow<Map<String, String>>(emptyMap())
+    val savedKeyPreviews: StateFlow<Map<String, String>> = _savedKeyPreviews.asStateFlow()
+
     private val _pendingApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
     val pendingApprovals: StateFlow<List<PendingApproval>> = _pendingApprovals.asStateFlow()
 
@@ -174,6 +177,7 @@ class TitanViewModel @Inject constructor(
     init {
         voiceEngine.initTts()
         refreshSecurityState()
+        refreshSavedKeys()
         refreshMorningBrief("Delhi")
         viewModelScope.launch(Dispatchers.IO) {
             db.conversationDao().upsertConversation(
@@ -674,13 +678,32 @@ class TitanViewModel @Inject constructor(
         }
     }
 
+    fun refreshSavedKeys() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val map = linkedMapOf<String, String>()
+            for (spec in ProviderRegistry.providers) {
+                if (spec.requiresApiKey) {
+                    vault.getMaskedPreview("api_key_${spec.id}")?.let { preview ->
+                        map[spec.id] = preview
+                    }
+                }
+            }
+            _savedKeyPreviews.value = map
+        }
+    }
+
     fun testAndFetchModels(spec: AiProviderSpec, apiKey: String) {
-        _keyTestStatus.value = "Checking ${spec.displayName}…"
         viewModelScope.launch {
-            when (val res = aiClient.fetchModels(spec, apiKey)) {
+            val candidate = apiKey.trim().ifBlank { vault.getSecret("api_key_${spec.id}").orEmpty().trim() }
+            if (candidate.isBlank() && spec.requiresApiKey) {
+                _keyTestStatus.value = "✗ No key entered or saved for ${spec.displayName}."
+                return@launch
+            }
+            _keyTestStatus.value = "Checking ${spec.displayName}…"
+            when (val res = aiClient.fetchModels(spec, candidate)) {
                 is TitanResult.Success -> {
                     _discoveredModels.value = res.data.take(16)
-                    _keyTestStatus.value = "✓ Key verified! Found ${res.data.size} model(s)."
+                    _keyTestStatus.value = "✓ ${spec.displayName} key verified! Found ${res.data.size} model(s)."
                 }
                 is TitanResult.Error -> {
                     _discoveredModels.value = emptyList()
@@ -688,6 +711,61 @@ class TitanViewModel @Inject constructor(
                 }
                 else -> Unit
             }
+        }
+    }
+
+    fun saveProviderKey(spec: AiProviderSpec, apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isEmpty()) {
+            _keyTestStatus.value = "✗ Paste a valid API key first (existing key was NOT deleted)."
+            _statusBanner.value = "Paste a key first."
+            return
+        }
+        _keyTestStatus.value = "Encrypting & saving ${spec.displayName} key…"
+        viewModelScope.launch {
+            val saved = vault.putSecret("api_key_${spec.id}", clean)
+            if (saved.isFailure) {
+                val err = saved.exceptionOrNull()?.message ?: "Keystore error"
+                _keyTestStatus.value = "✗ Failed to save key: $err"
+                _statusBanner.value = "Key save failed: $err"
+                return@launch
+            }
+            val verifiedPreview = vault.getMaskedPreview("api_key_${spec.id}")
+            if (verifiedPreview == null) {
+                _keyTestStatus.value = "✗ Keystore could not read back the saved key on this device."
+                return@launch
+            }
+            refreshSavedKeys()
+            prefsRepo.setActiveModel(spec.id, spec.defaultModel)
+            logToRoom("KEY_SAVED", "security.key", "Encrypted key stored for ${spec.displayName} ($verifiedPreview)")
+            _statusBanner.value = "✓ ${spec.displayName} key saved ($verifiedPreview)"
+            _keyTestStatus.value = "✓ Saved ($verifiedPreview). Verifying with ${spec.displayName}…"
+            when (val res = aiClient.fetchModels(spec, clean)) {
+                is TitanResult.Success -> {
+                    _discoveredModels.value = res.data.take(16)
+                    _keyTestStatus.value = "✓ ${spec.displayName} saved ($verifiedPreview) & verified! ${res.data.size} model(s) ready."
+                }
+                is TitanResult.Error -> {
+                    _keyTestStatus.value = "✓ Saved ($verifiedPreview), but verify returned: ${res.message}"
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun removeProviderKey(spec: AiProviderSpec) {
+        viewModelScope.launch {
+            vault.removeSecret("api_key_${spec.id}")
+            refreshSavedKeys()
+            _keyTestStatus.value = "Removed saved key for ${spec.displayName}."
+            _statusBanner.value = "Removed ${spec.displayName} key."
+        }
+    }
+
+    fun activateProvider(spec: AiProviderSpec) {
+        viewModelScope.launch {
+            prefsRepo.setActiveModel(spec.id, spec.defaultModel)
+            _statusBanner.value = "Active AI set to ${spec.displayName} (${spec.defaultModel})."
         }
     }
 
@@ -833,15 +911,6 @@ class TitanViewModel @Inject constructor(
                 is TitanResult.Error -> _statusBanner.value = res.message
                 else -> Unit
             }
-        }
-    }
-
-    fun saveProviderKey(spec: AiProviderSpec, apiKey: String) {
-        viewModelScope.launch {
-            vault.putSecret("api_key_${spec.id}", apiKey)
-            prefsRepo.setActiveModel(spec.id, spec.defaultModel)
-            logToRoom("KEY_SAVED", "security.key", "Encrypted key stored for ${spec.displayName}")
-            _statusBanner.value = "${spec.displayName} key encrypted in Android Keystore."
         }
     }
 

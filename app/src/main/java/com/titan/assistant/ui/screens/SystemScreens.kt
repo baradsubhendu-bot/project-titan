@@ -72,13 +72,34 @@ fun IntegrationsScreen(vm: TitanViewModel) {
     val prefs by vm.preferences.collectAsState()
     val discovered by vm.discoveredModels.collectAsState()
     val testStatus by vm.keyTestStatus.collectAsState()
+    val savedKeys by vm.savedKeyPreviews.collectAsState()
     var keyDraft by remember { mutableStateOf("") }
     var selectedId by remember { mutableStateOf(prefs.activeProviderId) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        vm.refreshSavedKeys()
+    }
 
     LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("AI Providers & Keys", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
             Text("Keys are encrypted in hardware-backed Android Keystore (AES-256-GCM).", color = TitanColors.TextSecondary)
+        }
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                val activeName = providers.firstOrNull { it.id == prefs.activeProviderId }?.displayName ?: prefs.activeProviderId
+                Text(
+                    "Active AI: $activeName · ${prefs.activeModelId}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TitanColors.CyanGlow,
+                )
+                Text(
+                    if (savedKeys.isEmpty()) "No API keys saved yet. Paste a free Gemini, OpenRouter, Groq, or NVIDIA key below."
+                    else "✓ ${savedKeys.size} key(s) saved: ${savedKeys.keys.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (savedKeys.isEmpty()) TitanColors.AmberWarn else TitanColors.EmeraldOk,
+                )
+            }
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -87,10 +108,19 @@ fun IntegrationsScreen(vm: TitanViewModel) {
             }
         }
         if (testStatus.isNotBlank()) {
-            item { Text(testStatus, color = TitanColors.CyanGlow, style = MaterialTheme.typography.bodyMedium) }
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        testStatus,
+                        color = if (testStatus.startsWith("✓")) TitanColors.EmeraldOk else if (testStatus.startsWith("✗")) TitanColors.DangerRose else TitanColors.CyanGlow,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
         }
         if (discovered.isNotEmpty()) {
             item {
+                Text("Tap a model to activate:", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
                 Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     discovered.forEach { modelId ->
                         AssistChip(onClick = { vm.selectModel(selectedId, modelId) }, label = { Text(modelId) })
@@ -99,12 +129,26 @@ fun IntegrationsScreen(vm: TitanViewModel) {
             }
         }
         items(providers, key = { it.id }) { spec ->
+            val preview = savedKeys[spec.id]
+            val isSaved = !preview.isNullOrBlank()
+            val isActive = prefs.activeProviderId == spec.id
             GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "${spec.displayName} · ${if (spec.costTier == CostTier.PAID) "PAID" else spec.costTier.name}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (spec.costTier == CostTier.PAID) TitanColors.AmberWarn else TitanColors.CyanGlow,
-                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${spec.displayName} · ${if (spec.costTier == CostTier.PAID) "PAID" else spec.costTier.name}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (spec.costTier == CostTier.PAID) TitanColors.AmberWarn else TitanColors.CyanGlow,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isActive) {
+                        Text("★ ACTIVE", style = MaterialTheme.typography.labelMedium, color = TitanColors.CyanGlow)
+                    }
+                }
+                if (isSaved) {
+                    Text("✓ KEY SAVED: $preview", style = MaterialTheme.typography.labelMedium, color = TitanColors.EmeraldOk)
+                } else if (spec.requiresApiKey) {
+                    Text("Not saved yet", style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
+                }
                 Text(spec.costNote, style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
                 if (spec.requiresApiKey) {
                     Spacer(Modifier.height(6.dp))
@@ -112,12 +156,15 @@ fun IntegrationsScreen(vm: TitanViewModel) {
                         OutlinedTextField(
                             value = keyDraft,
                             onValueChange = { keyDraft = it },
-                            label = { Text("API Key") },
+                            label = { Text(if (isSaved) "Paste new key to replace $preview" else "Paste API Key") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                         )
                         Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             OutlinedButton(onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 keyDraft = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
@@ -125,14 +172,39 @@ fun IntegrationsScreen(vm: TitanViewModel) {
                             if (spec.keyHelpUrl.isNotBlank()) {
                                 OutlinedButton(onClick = { vm.openBrowser(spec.keyHelpUrl) }) { Text("Get Key") }
                             }
-                            Button(onClick = { vm.testAndFetchModels(spec, keyDraft) }) { Text("Test") }
+                            Button(onClick = { vm.testAndFetchModels(spec, keyDraft) }) {
+                                Text(if (keyDraft.isBlank() && isSaved) "Test Saved Key" else "Test")
+                            }
+                            if (isSaved) {
+                                OutlinedButton(onClick = { vm.removeProviderKey(spec) }) { Text("Delete") }
+                            }
                         }
                         Spacer(Modifier.height(6.dp))
-                        Button(onClick = { vm.saveProviderKey(spec, keyDraft); keyDraft = "" }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Encrypt & Save Key")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    vm.saveProviderKey(spec, keyDraft)
+                                    keyDraft = ""
+                                },
+                                enabled = keyDraft.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (isSaved) "Replace & Verify Key" else "Encrypt & Save Key")
+                            }
+                            if (isSaved && !isActive) {
+                                OutlinedButton(onClick = { vm.activateProvider(spec) }) { Text("Use Active") }
+                            }
                         }
                     } else {
-                        OutlinedButton(onClick = { selectedId = spec.id }) { Text("Configure ${spec.displayName}") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                selectedId = spec.id
+                                keyDraft = ""
+                            }) { Text(if (isSaved) "Manage Key" else "Configure") }
+                            if (isSaved && !isActive) {
+                                Button(onClick = { vm.activateProvider(spec) }) { Text("Use Active") }
+                            }
+                        }
                     }
                 }
             }

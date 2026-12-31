@@ -62,10 +62,13 @@ class KeystoreVault(private val context: Context) {
         return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     }
 
-    suspend fun putSecret(name: String, value: String) {
+    suspend fun putSecret(name: String, value: String): Result<Unit> = runCatching {
+        val clean = value.trim()
+        require(clean.isNotEmpty()) { "API key cannot be empty." }
         val key = stringPreferencesKey("sec_$name")
+        val encrypted = encrypt(clean)
         context.titanSecretsDataStore.edit { prefs ->
-            if (value.isBlank()) prefs.remove(key) else prefs[key] = encrypt(value.trim())
+            prefs[key] = encrypted
         }
     }
 
@@ -73,6 +76,16 @@ class KeystoreVault(private val context: Context) {
         val key = stringPreferencesKey("sec_$name")
         val encoded = context.titanSecretsDataStore.data.first()[key] ?: return null
         return runCatching { decrypt(encoded) }.getOrNull()
+    }
+
+    /** Returns a safe masked preview like `AIza••••9x2F` (never leaks the full key). */
+    suspend fun getMaskedPreview(name: String): String? {
+        val raw = getSecret(name)?.trim() ?: return null
+        if (raw.isEmpty()) return null
+        return when {
+            raw.length <= 6 -> "••••${raw.takeLast(2)}"
+            else -> "${raw.take(4)}••••${raw.takeLast(4)}"
+        }
     }
 
     suspend fun hasSecret(name: String): Boolean = !getSecret(name).isNullOrBlank()

@@ -142,6 +142,7 @@ fun HudHomeScreen(
     val pilotConnected by vm.pilotConnected.collectAsState()
     val pilotBusy by vm.pilotBusy.collectAsState()
     val weather by vm.morningWeather.collectAsState()
+    val savedKeys by vm.savedKeyPreviews.collectAsState()
 
     val accent = LocalTitanAccent.current
     val pilotMode = PilotMode.fromStored(prefs.pilotMode)
@@ -314,8 +315,9 @@ fun HudHomeScreen(
                             text = when {
                                 stopped -> "Emergency Stop"
                                 prefs.offlineModeOnly -> "Offline · ${pilotMode.displayName}"
-                                pilotConnected -> "Pilot Ready · ${pilotMode.displayName}"
-                                else -> "Standalone · ${pilotMode.displayName}"
+                                savedKeys.isEmpty() -> "No AI Key · ${pilotMode.displayName}"
+                                pilotConnected -> "✓ ${prefs.activeProviderId} · Pilot ${pilotMode.displayName}"
+                                else -> "✓ ${prefs.activeProviderId} · ${pilotMode.displayName}"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = TitanColors.TextSecondary,
@@ -458,6 +460,7 @@ fun HudHomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!micGranted) HudPill("Allow Mic", Icons.Default.Mic) { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                if (savedKeys.isEmpty()) HudPill("Add AI Key", Icons.Default.Hub) { onNavigate("integrations") }
                 HudPill("Vision AI", Icons.Default.CameraAlt) { onNavigate("vision") }
                 HudPill("Pilot: ${pilotMode.displayName}", Icons.Default.GpsFixed) { vm.cyclePilotMode() }
                 HudPill("Demo dry-run", Icons.Default.PlayArrow) { talked = true; vm.runDemoPilot() }
