@@ -1,0 +1,2 @@
+-keep class com.titan.core.** { *; }
+-dontwarn okhttp3.**

@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>PROJECT TITAN</title>
+<style>
+:root{
+  --bg:#070B14;--bg2:#0F172A;--card:rgba(15,23,42,.82);--border:rgba(46,230,214,.22);
+  --text:#F1F5F9;--muted:#94A3B8;--cyan:#2EE6D6;--indigo:#6366F1;--ok:#10B981;--warn:#F59E0B;--danger:#FF4D6D;
+}
+body.light{
+  --bg:#F1F5F9;--bg2:#E2E8F0;--card:rgba(255,255,255,.92);--border:rgba(13,148,136,.25);
+  --text:#0F172A;--muted:#475569;--cyan:#0D9488;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:radial-gradient(circle at top,#132240 0%,var(--bg) 55%);color:var(--text);min-height:100vh;padding-bottom:76px;}
+body.light{background:var(--bg);}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:rgba(7,11,20,.88);backdrop-filter:blur(12px);border-bottom:1px solid var(--border);}
+body.light .topbar{background:rgba(255,255,255,.9);}
+.brand{font-weight:800;letter-spacing:1.4px;color:var(--cyan);font-size:15px;}
+.pill{font-size:11px;padding:4px 9px;border-radius:999px;border:1px solid var(--border);color:var(--muted);}
+.pill.stop{color:#fff;background:var(--danger);border-color:var(--danger);}
+.container{padding:14px;max-width:640px;margin:0 auto;}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:0 8px 24px rgba(0,0,0,.2);}
+h2{margin:0 0 8px;font-size:19px;color:var(--cyan);}
+h3{margin:0 0 6px;font-size:14px;}
+p,.small{margin:4px 0;font-size:13px;color:var(--muted);line-height:1.45;}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+.tile{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px 12px;text-align:left;color:var(--text);font-weight:600;font-size:13px;cursor:pointer;}
+.tile span{display:block;font-size:11px;color:var(--muted);font-weight:400;margin-top:3px;}
+.btn{border:none;border-radius:11px;padding:10px 14px;font-weight:700;font-size:13px;cursor:pointer;background:linear-gradient(135deg,var(--cyan),var(--indigo));color:#07101d;}
+.btn.sec{background:transparent;color:var(--text);border:1px solid var(--border);}
+.btn.danger{background:var(--danger);color:#fff;}
+.btn.sm{padding:6px 10px;font-size:12px;}
+input,textarea,select{width:100%;padding:10px 12px;border-radius:11px;border:1px solid var(--border);background:rgba(0,0,0,.25);color:var(--text);font-size:14px;margin:6px 0;}
+body.light input,body.light select,body.light textarea{background:#fff;color:#0F172A;}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
+.orb-wrap{display:flex;flex-direction:column;align-items:center;padding:8px 0;}
+canvas#orb{width:170px;height:170px;cursor:pointer;}
+.msg{padding:10px 12px;border-radius:13px;margin-bottom:8px;font-size:13.5px;line-height:1.45;white-space:pre-wrap;}
+.msg.user{background:rgba(99,102,241,.22);border:1px solid rgba(99,102,241,.4);margin-left:24px;}
+.msg.ai{background:var(--card);border:1px solid var(--border);margin-right:16px;}
+.msg .meta{font-size:10px;color:var(--cyan);margin-bottom:3px;text-transform:uppercase;letter-spacing:.6px;}
+.nav{position:fixed;bottom:0;left:0;right:0;z-index:30;display:flex;justify-content:space-around;padding:8px 4px;background:rgba(7,11,20,.94);backdrop-filter:blur(12px);border-top:1px solid var(--border);}
+body.light .nav{background:rgba(255,255,255,.95);}
+.nav button{background:none;border:none;color:var(--muted);font-size:11px;font-weight:600;padding:4px 8px;cursor:pointer;}
+.nav button.active{color:var(--cyan);}
+.fab{position:fixed;right:14px;bottom:68px;z-index:35;width:54px;height:54px;border-radius:50%;border:none;background:var(--danger);color:#fff;font-weight:800;font-size:11px;box-shadow:0 6px 20px rgba(255,77,109,.5);cursor:pointer;}
+.page{display:none;}.page.active{display:block;}
+.toast{position:fixed;top:62px;left:50%;transform:translateX(-50%);z-index:50;background:#101b33;border:1px solid var(--cyan);color:#fff;padding:8px 14px;border-radius:999px;font-size:12px;display:none;max-width:90%;text-align:center;}
+.item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid rgba(148,163,184,.16);}
+.item:last-child{border-bottom:none;}
+img.preview{max-width:100%;border-radius:12px;border:1px solid var(--border);margin:8px 0;}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand">◈ PROJECT TITAN</div>
+  <div id="statusPill" class="pill">Ready</div>
+</div>
+<div id="toast" class="toast"></div>
+<button class="fab" onclick="toggleStop()" id="stopFab">STOP</button>
+
+<div class="container">
+  <!-- ONBOARDING -->
+  <div id="p-onboarding" class="page">
+    <div class="card" style="text-align:center">
+      <h2>Welcome to PROJECT TITAN</h2>
+      <p>Your private, voice-first Android personal AI assistant combining instant offline tools, memory, planning, research, vision, and optional automation.</p>
+      <div class="card" style="text-align:left;margin-top:12px">
+        <h3>Beginner Setup Checklist</h3>
+        <p>✅ <b>Offline First:</b> Battery, time, alarms, timers, flashlight, volume, memory &amp; tasks need NO internet or API key.</p>
+        <p>✅ <b>Secure Keys:</b> AI API keys are encrypted inside hardware-backed Android Keystore.</p>
+        <p>✅ <b>Optional Permissions:</b> Mic, Camera, Accessibility (Pilot), and Notifications are requested only when you use them.</p>
+        <p>✅ <b>Emergency STOP:</b> Tap the red STOP button anytime to halt everything instantly.</p>
+      </div>
+      <div class="row" style="justify-content:center;margin-top:12px">
+        <button class="btn sec" onclick="finishOnboarding(true)">Start Offline</button>
+        <button class="btn" onclick="finishOnboarding(false)">Start with AI</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DASHBOARD -->
+  <div id="p-home" class="page active">
+    <div class="card orb-wrap">
+      <canvas id="orb" width="340" height="340" onclick="startVoice()"></canvas>
+      <div id="orbLabel" class="small">Tap orb to talk · Voice-first HUD</div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn sm" onclick="startVoice()">🎙 Listen</button>
+        <button class="btn sec sm" onclick="stopVoice()">■ Stop</button>
+        <button class="btn sec sm" onclick="quickCmd('battery')">🔋 Battery</button>
+        <button class="btn sec sm" onclick="quickCmd('torch on')">🔦 Torch On</button>
+        <button class="btn sec sm" onclick="quickCmd('torch off')">Off</button>
+      </div>
+    </div>
+    <div class="grid">
+      <button class="tile" onclick="go('chat')">💬 AI Chat<span>Multi-provider + offline</span></button>
+      <button class="tile" onclick="go('tasks')">📋 Tasks &amp; Planner<span>Priorities &amp; daily list</span></button>
+      <button class="tile" onclick="go('memory')">🧠 Memory<span>Local, secret-blocked</span></button>
+      <button class="tile" onclick="go('research')">🔎 Research &amp; Weather<span>Real links (no fake URLs)</span></button>
+      <button class="tile" onclick="go('pilot')">🎯 Pilot &amp; Teach<span>Optional Accessibility</span></button>
+      <button class="tile" onclick="go('vision')">📷 Vision<span>OCR · Translate · VQA</span></button>
+      <button class="tile" onclick="go('routines')">⚡ Routines<span>Voice &amp; quick chains</span></button>
+      <button class="tile" onclick="go('keys')">🔑 AI Keys<span>Keystore encrypted</span></button>
+      <button class="tile" onclick="go('security')">🛡 Security &amp; Audit<span>SHA-256 hash chain</span></button>
+      <button class="tile" onclick="go('settings')">⚙ Settings<span>Theme · Voice · PC Link</span></button>
+    </div>
+  </div>
+
+  <!-- CHAT -->
+  <div id="p-chat" class="page">
+    <div class="card"><h2>AI Chat</h2><div id="chatLog" style="max-height:54vh;overflow:auto"></div></div>
+    <div class="card">
+      <input id="chatInput" placeholder="Try: 'battery', 'torch on', 'remember that I study at 7 pm', 'weather in Pune'..." />
+      <div class="row">
+        <button class="btn" style="flex:1" onclick="sendChat(false)">Send</button>
+        <button class="btn sec" onclick="startVoice()">🎙 Voice</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TASKS -->
+  <div id="p-tasks" class="page">
+    <div class="card">
+      <h2>Planner &amp; Tasks</h2>
+      <input id="taskTitle" placeholder="New task (e.g. Finish homework)" />
+      <div class="row">
+        <select id="taskPrio" style="flex:1"><option value="1">Low</option><option value="2" selected>Normal</option><option value="3">High</option><option value="4">Urgent</option></select>
+        <input id="taskEst" type="number" value="30" placeholder="min" style="width:90px" />
+        <button class="btn" onclick="addTask()">Add</button>
+      </div>
+    </div>
+    <div class="card" id="taskList"></div>
+  </div>
+
+  <!-- MEMORY -->
+  <div id="p-memory" class="page">
+    <div class="card">
+      <h2>Personal Memory</h2>
+      <p>Stored locally in SQLite. Passwords, OTPs, card numbers, and API keys are automatically blocked.</p>
+      <input id="memInput" placeholder="Add a fact to remember..." />
+      <div class="row"><button class="btn" onclick="addMem()">Save</button><button class="btn sec" onclick="clearMems()">Clear All</button></div>
+    </div>
+    <div class="card" id="memList"></div>
+  </div>
+
+  <!-- RESEARCH -->
+  <div id="p-research" class="page">
+    <div class="card">
+      <h2>Research &amp; Weather</h2>
+      <input id="resInput" placeholder="Search topic (Wikipedia) or enter city for weather" />
+      <div class="row">
+        <button class="btn" style="flex:1" onclick="doResearch()">Search Wikipedia</button>
+        <button class="btn sec" onclick="doWeather()">Weather</button>
+      </div>
+    </div>
+    <div class="card" id="resOut"><p>Results with real source links will appear here.</p></div>
+  </div>
+
+  <!-- PILOT -->
+  <div id="p-pilot" class="page">
+    <div class="card">
+      <h2>Titan Pilot &amp; Teach</h2>
+      <p id="pilotStatus">Checking Accessibility status...</p>
+      <p>Blocks banking, UPI, wallet &amp; password apps automatically. Never records passwords or OTPs.</p>
+      <div class="row">
+        <button class="btn" onclick="TitanNative.openAccessibilitySettings()">Enable Pilot</button>
+        <button class="btn sec" onclick="inspectScreen()">Inspect Screen</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn sec sm" onclick="TitanNative.startTeach();toast('Recording permitted taps...')">Start Teach</button>
+        <button class="btn sec sm" onclick="document.getElementById('pilotOut').textContent=TitanNative.stopTeach()">Stop &amp; Show Steps</button>
+      </div>
+      <pre id="pilotOut" style="white-space:pre-wrap;font-size:12px;color:var(--muted);margin-top:10px"></pre>
+    </div>
+    <div class="card">
+      <h3>Notification Assistant (On-Demand)</h3>
+      <p>Reads only when you press the button. Banking/password apps and OTP codes are hidden.</p>
+      <div class="row">
+        <button class="btn sec sm" onclick="TitanNative.openNotificationSettings()">Allow Access</button>
+        <button class="btn sm" onclick="readNotifs()">Read Notifications</button>
+      </div>
+      <div id="notifOut" class="small" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <!-- VISION -->
+  <div id="p-vision" class="page">
+    <div class="card">
+      <h2>Titan Vision</h2>
+      <p>Camera opens only when you tap Capture. Never runs secretly.</p>
+      <button class="btn" onclick="TitanNative.captureVisionPhoto()">📷 Capture Photo</button>
+      <img id="visImg" class="preview" style="display:none" />
+      <input id="visPrompt" value="Explain what is visible and read any text." />
+      <button class="btn sec" style="width:100%" onclick="askVision()">Analyze Photo (Requires Vision AI Key)</button>
+      <div id="visOut" class="small" style="margin-top:10px"></div>
+    </div>
+  </div>
+
+  <!-- ROUTINES -->
+  <div id="p-routines" class="page">
+    <div class="card">
+      <h2>Routines</h2>
+      <input id="rtName" placeholder="Name (e.g. Study time)" />
+      <input id="rtTrig" placeholder="Trigger phrase" />
+      <input id="rtSteps" placeholder="Steps (e.g. volume 30, torch off)" />
+      <button class="btn" onclick="addRoutine()">Save Routine</button>
+    </div>
+    <div class="card" id="rtList"></div>
+  </div>
+
+  <!-- AI KEYS -->
+  <div id="p-keys" class="page">
+    <div class="card">
+      <h2>AI Providers &amp; Keys</h2>
+      <p>Encrypted inside hardware-backed Android Keystore. Paid APIs stay blocked unless you enable them below.</p>
+      <label class="small"><input type="checkbox" id="paidToggle" style="width:auto" onchange="saveCfg()" /> Allow Paid API Providers (OpenAI / Anthropic — billed by usage)</label>
+      <select id="provSel" onchange="saveCfg()">
+        <option value="gemini">Google Gemini (Free tier available · Vision)</option>
+        <option value="openrouter">OpenRouter (Some :free models)</option>
+        <option value="groq">Groq (Fast free tier)</option>
+        <option value="nvidia">NVIDIA NIM (Free credits)</option>
+        <option value="openai">OpenAI / ChatGPT (PAID)</option>
+        <option value="anthropic">Anthropic / Claude (PAID)</option>
+        <option value="ollama">Ollama / PC Companion Endpoint</option>
+      </select>
+      <input id="modelInp" placeholder="Model ID (leave blank for default)" onchange="saveCfg()" />
+      <input id="customUrlInp" placeholder="Ollama / Custom URL (https:// or http://100.x.x.x:11434/v1)" onchange="saveCfg()" />
+      <input id="apiKeyInp" type="password" placeholder="Paste API key for selected provider" />
+      <button class="btn" style="width:100%" onclick="saveKey()">Encrypt &amp; Save Key</button>
+      <div id="keyStatus" class="small" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <!-- SECURITY & AUDIT -->
+  <div id="p-security" class="page">
+    <div class="card">
+      <h2>TITAN GUARD Security Center</h2>
+      <p>Every tool call passes through Titan Guard. Audit records are SHA-256 hash-chained.</p>
+      <div class="row">
+        <button class="btn danger" onclick="toggleStop()">Toggle STOP / Resume</button>
+        <button class="btn sec" onclick="verifyChain()">Verify Hash Chain</button>
+      </div>
+      <div id="verifyOut" class="small" style="margin-top:8px;color:var(--ok)"></div>
+    </div>
+    <div class="card"><h3>Recent Audit Log</h3><div id="auditList"></div></div>
+  </div>
+
+  <!-- SETTINGS -->
+  <div id="p-settings" class="page">
+    <div class="card">
+      <h2>Settings</h2>
+      <label class="small"><input type="checkbox" id="darkToggle" style="width:auto" onchange="saveCfg();applyTheme()" /> Dark Futuristic Theme</label><br/>
+      <label class="small"><input type="checkbox" id="offlineToggle" style="width:auto" onchange="saveCfg()" /> Offline-Only Mode</label>
+      <h3 style="margin-top:12px">Voice Language</h3>
+      <select id="voiceLang" onchange="saveCfg()">
+        <option value="en-IN">English (India)</option>
+        <option value="en-US">English (US)</option>
+        <option value="hi-IN">Hindi / Hinglish</option>
+        <option value="or-IN">Odia (if device pack installed)</option>
+      </select>
+      <h3>Speech Speed</h3>
+      <input id="voiceRate" type="range" min="0.7" max="1.6" step="0.1" value="1.0" onchange="saveCfg()" />
+    </div>
+    <div class="card">
+      <h3>PC + Android Companion (Optional)</h3>
+      <p>Install Tailscale on your PC &amp; phone, point AI Keys → Ollama URL to your PC's private <code>100.x.x.x</code> address. If offline, Titan automatically uses standalone Android mode.</p>
+    </div>
+  </div>
+</div>
+
+<div class="nav">
+  <button class="active" data-p="home" onclick="go('home')">Home</button>
+  <button data-p="chat" onclick="go('chat')">Chat</button>
+  <button data-p="tasks" onclick="go('tasks')">Tasks</button>
+  <button data-p="memory" onclick="go('memory')">Memory</button>
+  <button data-p="security" onclick="go('security')">Guard</button>
+</div>
+
+<script>
+let cfg = {};
+let voiceState = "IDLE";
+
+function toast(msg){
+  const t=document.getElementById("toast");
+  t.textContent=msg; t.style.display="block";
+  clearTimeout(window._tt); window._tt=setTimeout(()=>t.style.display="none",3000);
+}
+function loadCfg(){
+  try{ cfg = JSON.parse(TitanNative.getConfig()||"{}"); }catch(e){ cfg={}; }
+  document.getElementById("darkToggle").checked = cfg.darkTheme !== false;
+  document.getElementById("offlineToggle").checked = !!cfg.offlineOnly;
+  document.getElementById("paidToggle").checked = !!cfg.paidAllowed;
+  document.getElementById("provSel").value = cfg.provider || "gemini";
+  document.getElementById("modelInp").value = cfg.model || "";
+  document.getElementById("customUrlInp").value = cfg.customUrl || "";
+  document.getElementById("voiceLang").value = cfg.voiceLang || "en-IN";
+  document.getElementById("voiceRate").value = cfg.voiceRate || 1.0;
+  document.getElementById("pilotStatus").textContent = cfg.pilotConnected ? "Accessibility Service: CONNECTED" : "Accessibility Service: OFF (enable in Android Settings)";
+  applyTheme();
+  updateStopUI(!!cfg.stopped);
+  renderKeyBadges();
+}
+function applyTheme(){
+  document.body.classList.toggle("light", !document.getElementById("darkToggle").checked);
+}
+function saveCfg(){
+  const next = {
+    provider: document.getElementById("provSel").value,
+    model: document.getElementById("modelInp").value.trim(),
+    customUrl: document.getElementById("customUrlInp").value.trim(),
+    offlineOnly: document.getElementById("offlineToggle").checked,
+    paidAllowed: document.getElementById("paidToggle").checked,
+    darkTheme: document.getElementById("darkToggle").checked,
+    voiceLang: document.getElementById("voiceLang").value,
+    voiceRate: parseFloat(document.getElementById("voiceRate").value || "1.0"),
+    onboardingDone: true
+  };
+  TitanNative.saveConfig(JSON.stringify(next));
+  cfg = Object.assign(cfg, next);
+}
+function finishOnboarding(offline){
+  TitanNative.saveConfig(JSON.stringify({onboardingDone:true, offlineOnly:offline}));
+  loadCfg(); go("home");
+  toast(offline ? "Started in Offline Mode" : "Add a free AI key in AI Keys tab");
+}
+function go(page){
+  document.querySelectorAll(".page").forEach(p=>p.classList.remove("active"));
+  document.getElementById("p-"+page).classList.add("active");
+  document.querySelectorAll(".nav button").forEach(b=>b.classList.toggle("active", b.dataset.p===page));
+  if(page==="tasks") renderTasks();
+  if(page==="memory") renderMems();
+  if(page==="routines") renderRoutines();
+  if(page==="security") renderAudit();
+  if(page==="pilot"||page==="keys"||page==="settings") loadCfg();
+}
+function appendChat(role, text, source){
+  const log=document.getElementById("chatLog");
+  const d=document.createElement("div");
+  d.className="msg "+(role==="user"?"user":"ai");
+  const m=document.createElement("div"); m.className="meta"; m.textContent=role==="user"?"You":("Titan · "+(source||"core"));
+  const b=document.createElement("div"); b.textContent=text;
+  d.appendChild(m); d.appendChild(b); log.appendChild(d); log.scrollTop=log.scrollHeight;
+}
+function sendChat(speak){
+  const inp=document.getElementById("chatInput");
+  const text=inp.value.trim(); if(!text) return;
+  inp.value=""; appendChat("user", text);
+  TitanNative.sendMessage(text, !!speak);
+}
+function quickCmd(cmd){
+  const res = TitanNative.runQuickAction(cmd);
+  toast(res); appendChat("ai", res, "instant");
+}
+window.onTitanReply = function(o){ appendChat("ai", o.text, o.source); };
+window.onTitanVoiceState = function(st){
+  voiceState = st;
+  document.getElementById("orbLabel").textContent = st==="LISTENING"?"Listening...":st==="PROCESSING"?"Thinking...":st==="SPEAKING"?"Speaking...":"Tap orb to talk";
+};
+window.onTitanVoiceResult = function(text){
+  toast("Heard: "+text); go("chat"); appendChat("user", text); TitanNative.sendMessage(text, true);
+};
+window.onTitanVoiceError = function(msg){ toast(msg); };
+function startVoice(){ TitanNative.startListening(); }
+function stopVoice(){ TitanNative.stopVoice(); }
+function toggleStop(){
+  if(cfg.stopped){ TitanNative.resume(); } else { TitanNative.emergencyStop(); }
+}
+function updateStopUI(stopped){
+  cfg.stopped = stopped;
+  const p=document.getElementById("statusPill");
+  p.textContent = stopped ? "STOPPED" : (cfg.offlineOnly ? "Offline" : (cfg.provider||"Ready"));
+  p.classList.toggle("stop", stopped);
+  document.getElementById("stopFab").textContent = stopped ? "RUN" : "STOP";
+}
+window.onTitanStopped = function(s){ updateStopUI(!!s); toast(s?"Emergency STOP engaged":"Resumed safely"); };
+
+function renderTasks(){
+  const list=JSON.parse(TitanNative.listTasks()||"[]");
+  const el=document.getElementById("taskList"); el.innerHTML="";
+  if(!list.length){ el.innerHTML="<p>No tasks yet.</p>"; return; }
+  list.forEach(t=>{
+    const row=document.createElement("div"); row.className="item";
+    row.innerHTML=`<label style="flex:1;font-size:13px"><input type="checkbox" style="width:auto" ${t.done?"checked":""} onchange="TitanNative.toggleTask(${t.id},this.checked);renderTasks()"> ${esc(t.title)} <span class="small">(P${t.priority} · ${t.estimate}m)</span></label><button class="btn sec sm" onclick="TitanNative.deleteTask(${t.id});renderTasks()">Del</button>`;
+    el.appendChild(row);
+  });
+}
+function addTask(){
+  const title=document.getElementById("taskTitle").value.trim(); if(!title) return;
+  TitanNative.addTask(title, parseInt(document.getElementById("taskPrio").value), parseInt(document.getElementById("taskEst").value||"30"), "General");
+  document.getElementById("taskTitle").value=""; renderTasks();
+}
+function renderMems(){
+  const list=JSON.parse(TitanNative.listMemories("")||"[]");
+  const el=document.getElementById("memList"); el.innerHTML="";
+  if(!list.length){ el.innerHTML="<p>No saved memories.</p>"; return; }
+  list.forEach(m=>{
+    const row=document.createElement("div"); row.className="item";
+    row.innerHTML=`<div style="flex:1"><div style="font-size:13px">${esc(m.text)}</div><div class="small">${m.certainty} · ${m.origin}</div></div><button class="btn sec sm" onclick="TitanNative.deleteMemory(${m.id});renderMems()">Del</button>`;
+    el.appendChild(row);
+  });
+}
+function addMem(){
+  const v=document.getElementById("memInput").value.trim(); if(!v) return;
+  const r=TitanNative.addMemory(v); toast(r==="OK"?"Saved locally":r);
+  document.getElementById("memInput").value=""; renderMems();
+}
+function clearMems(){ TitanNative.clearMemories(); renderMems(); toast("All memories cleared"); }
+function renderRoutines(){
+  const list=JSON.parse(TitanNative.listRoutines()||"[]");
+  const el=document.getElementById("rtList"); el.innerHTML="";
+  if(!list.length){ el.innerHTML="<p>No routines yet.</p>"; return; }
+  list.forEach(r=>{
+    const row=document.createElement("div"); row.className="item";
+    row.innerHTML=`<div style="flex:1"><b>${esc(r.name)}</b><div class="small">"${esc(r.trigger)}" → ${esc(r.steps)}</div></div><button class="btn sec sm" onclick="TitanNative.deleteRoutine(${r.id});renderRoutines()">Del</button>`;
+    el.appendChild(row);
+  });
+}
+function addRoutine(){
+  const n=document.getElementById("rtName").value.trim(), t=document.getElementById("rtTrig").value.trim(), s=document.getElementById("rtSteps").value.trim();
+  if(!n||!t) return; TitanNative.addRoutine(n,t,s);
+  document.getElementById("rtName").value=""; document.getElementById("rtTrig").value=""; document.getElementById("rtSteps").value=""; renderRoutines();
+}
+function doResearch(){
+  const q=document.getElementById("resInput").value.trim(); if(!q) return;
+  document.getElementById("resOut").innerHTML="<p>Searching Wikipedia...</p>";
+  TitanNative.runResearch(q);
+}
+function doWeather(){
+  const c=document.getElementById("resInput").value.trim()||"Delhi";
+  TitanNative.fetchWeather(c);
+}
+window.onTitanResearch = function(r){
+  const el=document.getElementById("resOut");
+  let html=`<h3>${esc(r.summary||"")}</h3>`;
+  (r.sources||[]).forEach(s=>{
+    html+=`<div class="item"><div style="flex:1"><b>${esc(s.title)}</b><div class="small">${esc(s.snippet)}</div><div class="small" style="color:var(--cyan)" onclick="TitanNative.openUrl('${esc(s.url)}')">${esc(s.url)}</div></div></div>`;
+  });
+  el.innerHTML=html;
+};
+window.onTitanWeather = function(txt){ document.getElementById("resOut").innerHTML=`<h3>Weather</h3><p style="color:var(--text)">${esc(txt)}</p>`; };
+function inspectScreen(){ document.getElementById("pilotOut").textContent = TitanNative.inspectPilotScreen(); }
+function readNotifs(){
+  const list=JSON.parse(TitanNative.readNotifications()||"[]");
+  const el=document.getElementById("notifOut");
+  el.textContent = list.length ? list.map(n=>`${n.app}: ${n.title} — ${n.text}`).join("\n") : "No safe notifications waiting (or Notification Access is off).";
+}
+window.onTitanImageCaptured = function(uri){
+  const img=document.getElementById("visImg"); img.src=uri; img.style.display="block"; toast("Photo captured!");
+};
+window.onTitanVisionReply = function(t){ document.getElementById("visOut").textContent = t; };
+function askVision(){ document.getElementById("visOut").textContent="Analyzing..."; TitanNative.analyzeVision(document.getElementById("visPrompt").value); }
+function saveKey(){
+  const p=document.getElementById("provSel").value, k=document.getElementById("apiKeyInp").value.trim();
+  if(!k) return; toast(TitanNative.saveApiKey(p,k));
+  document.getElementById("apiKeyInp").value=""; loadCfg();
+}
+function renderKeyBadges(){
+  const hk=cfg.hasKeys||{};
+  document.getElementById("keyStatus").textContent = "Stored keys: " + Object.keys(hk).filter(k=>hk[k]).join(", ") || "None yet";
+}
+function verifyChain(){ document.getElementById("verifyOut").textContent = TitanNative.verifyAudit(); }
+function renderAudit(){
+  const list=JSON.parse(TitanNative.listAudit()||"[]");
+  const el=document.getElementById("auditList"); el.innerHTML="";
+  if(!list.length){ el.innerHTML="<p>No actions recorded yet.</p>"; return; }
+  list.forEach(e=>{
+    const d=document.createElement("div"); d.className="item";
+    d.innerHTML=`<div style="flex:1"><b style="font-size:12px">#${e.seq} · ${e.phase} · ${esc(e.cap)}</b><div class="small">${esc(e.detail)}</div><div class="small">hash: ${e.hash.slice(0,16)}…</div></div>`;
+    el.appendChild(d);
+  });
+}
+function esc(s){ return String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+// Original 60fps Holographic Titan Orb Animation
+const canvas=document.getElementById("orb"), ctx=canvas.getContext("2d");
+let t=0;
+function drawOrb(){
+  t += voiceState==="LISTENING"?0.05:0.018;
+  const w=canvas.width, h=canvas.height, cx=w/2, cy=h/2;
+  ctx.clearRect(0,0,w,h);
+  const pulse = 1 + Math.sin(t*(voiceState==="SPEAKING"?6:2))*0.07;
+  const col = cfg.stopped ? "#FF4D6D" : voiceState==="LISTENING" ? "#10B981" : voiceState==="PROCESSING" ? "#6366F1" : "#2EE6D6";
+  const g=ctx.createRadialGradient(cx,cy,18,cx,cy,135*pulse);
+  g.addColorStop(0,"rgba(255,255,255,.92)"); g.addColorStop(0.28,col); g.addColorStop(0.65,"rgba(99,102,241,.28)"); g.addColorStop(1,"transparent");
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx,cy,135*pulse,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle=col; ctx.globalAlpha=0.55; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.arc(cx,cy,118,0,Math.PI*2); ctx.stroke();
+  for(let i=0;i<12;i++){
+    const a=t+i*(Math.PI/6);
+    ctx.beginPath(); ctx.moveTo(cx+Math.cos(a)*106,cy+Math.sin(a)*106);
+    ctx.lineTo(cx+Math.cos(a)*130,cy+Math.sin(a)*130); ctx.stroke();
+  }
+  ctx.globalAlpha=0.75; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(cx,cy,78*pulse,0,Math.PI*2); ctx.stroke();
+  ctx.globalAlpha=1;
+  requestAnimationFrame(drawOrb);
+}
+
+loadCfg();
+if(!cfg.onboardingDone) go("onboarding");
+drawOrb();
+appendChat("ai","Welcome to PROJECT TITAN! Tap the orb to speak, try 'battery' or 'torch on' offline, or add a free Gemini/OpenRouter/Groq/NVIDIA key in AI Keys.","core");
+</script>
+</body>
+</html>

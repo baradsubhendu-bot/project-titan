@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PROJECT TITAN</string>
+    <string name="pilot_service_label">Titan Pilot (Optional Automation)</string>
+    <string name="pilot_service_description">Optional user-enabled assistant automation. Blocks banking, wallet, and password apps, asks before consequential taps, and stops immediately when you press STOP.</string>
+    <string name="notification_service_label">Titan Notification Assistant</string>
+</resources>

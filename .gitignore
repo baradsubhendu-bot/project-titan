@@ -1,0 +1,13 @@
+# Local research clones & build tool caches (never push)
+research/
+titan-apk/tools/
+*.jks
+*.keystore
+local.properties
+.gradle/
+**/build/
+output/apk/*.apk
+output/apk/*.aab
+output/apk/*.idsig
+.idea/
+*.iml

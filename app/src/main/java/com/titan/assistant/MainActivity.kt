@@ -1,0 +1,144 @@
+package com.titan.assistant
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.titan.assistant.ui.components.EmergencyStopFab
+import com.titan.assistant.ui.screens.ActivityHistoryScreen
+import com.titan.assistant.ui.screens.ChatScreen
+import com.titan.assistant.ui.screens.DashboardScreen
+import com.titan.assistant.ui.screens.IntegrationsScreen
+import com.titan.assistant.ui.screens.MemoryScreen
+import com.titan.assistant.ui.screens.ModelManagerScreen
+import com.titan.assistant.ui.screens.OnboardingScreen
+import com.titan.assistant.ui.screens.PcConnectionScreen
+import com.titan.assistant.ui.screens.PilotScreen
+import com.titan.assistant.ui.screens.PlannerScreen
+import com.titan.assistant.ui.screens.RemindersScreen
+import com.titan.assistant.ui.screens.ResearchScreen
+import com.titan.assistant.ui.screens.RoutinesScreen
+import com.titan.assistant.ui.screens.SecurityCenterScreen
+import com.titan.assistant.ui.screens.SettingsScreen
+import com.titan.assistant.ui.screens.SplashScreen
+import com.titan.assistant.ui.screens.TasksScreen
+import com.titan.assistant.ui.screens.VisionScreen
+import com.titan.assistant.ui.screens.VoiceScreen
+import com.titan.assistant.ui.theme.ProjectTitanTheme
+import com.titan.assistant.viewmodel.TitanViewModel
+import dagger.hilt.android.AndroidEntryPoint
+
+@AndroidEntryPoint
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val vm: TitanViewModel = hiltViewModel()
+            val prefs by vm.preferences.collectAsState()
+            ProjectTitanTheme(darkTheme = prefs.darkTheme) {
+                TitanAppRoot(vm)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TitanAppRoot(vm: TitanViewModel) {
+    val navController = rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route ?: "splash"
+    val prefs by vm.preferences.collectAsState()
+    val stopped by vm.emergencyStopped.collectAsState()
+    val banner by vm.statusBanner.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(banner) {
+        banner?.let {
+            snackbarHostState.showSnackbar(it)
+            vm.clearBanner()
+        }
+    }
+
+    val showChrome = route !in setOf("splash", "onboarding")
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            if (showChrome && route != "dashboard") {
+                TopAppBar(
+                    title = { Text("PROJECT TITAN") },
+                    navigationIcon = {
+                        IconButton(onClick = { navController.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                )
+            }
+        },
+        floatingActionButton = {
+            if (showChrome) {
+                EmergencyStopFab(stopped = stopped, onStop = { vm.triggerEmergencyStop() })
+            }
+        },
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = "splash",
+            modifier = Modifier.padding(innerPadding),
+        ) {
+            composable("splash") {
+                SplashScreen(onboardingDone = prefs.onboardingCompleted) { done ->
+                    navController.navigate(if (done) "dashboard" else "onboarding") {
+                        popUpTo("splash") { inclusive = true }
+                    }
+                }
+            }
+            composable("onboarding") {
+                OnboardingScreen(vm) {
+                    navController.navigate("dashboard") {
+                        popUpTo("onboarding") { inclusive = true }
+                    }
+                }
+            }
+            composable("dashboard") { DashboardScreen(vm) { navController.navigate(it) } }
+            composable("chat") { ChatScreen(vm) }
+            composable("voice") { VoiceScreen(vm) }
+            composable("pilot") { PilotScreen(vm) }
+            composable("vision") { VisionScreen() }
+            composable("memory") { MemoryScreen(vm) }
+            composable("planner") { PlannerScreen(vm) }
+            composable("tasks") { TasksScreen(vm) }
+            composable("reminders") { RemindersScreen(vm) }
+            composable("routines") { RoutinesScreen(vm) }
+            composable("research") { ResearchScreen(vm) }
+            composable("models") { ModelManagerScreen() }
+            composable("integrations") { IntegrationsScreen(vm) }
+            composable("pc") { PcConnectionScreen(vm) }
+            composable("history") { ActivityHistoryScreen(vm) }
+            composable("security") { SecurityCenterScreen(vm) }
+            composable("settings") { SettingsScreen(vm) }
+        }
+    }
+}

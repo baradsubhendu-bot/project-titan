@@ -1,0 +1,73 @@
+name: Build Project Titan APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Build Release APK (unsigned unless keystore secrets set)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.TITAN_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.TITAN_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TITAN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TITAN_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          fi
+          gradle :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Collect outputs and SHA-256 checksums
+        run: |
+          mkdir -p output/apk
+          cp app/build/outputs/apk/debug/*.apk output/apk/ || true
+          cp app/build/outputs/apk/release/*.apk output/apk/ || true
+          cp app/build/outputs/bundle/release/*.aab output/apk/ || true
+          cd output/apk && sha256sum *.apk *.aab > SHA256SUMS.txt 2>/dev/null || true
+
+      - name: Upload APK & AAB artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-titan-android-builds
+          path: output/apk/
+          retention-days: 30
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-titan-test-reports
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
