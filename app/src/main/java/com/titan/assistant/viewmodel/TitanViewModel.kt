@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.util.Base64
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.titan.core.ai.AiProviderSpec
@@ -13,6 +15,8 @@ import com.titan.core.ai.TitanAiClient
 import com.titan.core.commands.InstantCommandExecutor
 import com.titan.core.commands.InstantCommandParser
 import com.titan.assistant.device.DeviceProfile
+import com.titan.core.common.EndpointCodec
+import com.titan.core.common.OperatingMode
 import com.titan.core.common.Origin
 import com.titan.core.common.TitanCrypto
 import com.titan.core.common.TitanResult
@@ -20,9 +24,11 @@ import com.titan.core.database.AuditLedgerEntity
 import com.titan.core.database.ConversationEntity
 import com.titan.core.database.MessageEntity
 import com.titan.core.database.PreferencesRepository
+import com.titan.core.database.ProviderUsageEntity
 import com.titan.core.database.ResearchEntity
 import com.titan.core.database.RoutineEntity
 import com.titan.core.database.TaskEntity
+import com.titan.core.database.TaskHistoryEntity
 import com.titan.core.database.TitanDatabase
 import com.titan.core.database.TitanPreferences
 import com.titan.core.memory.TitanMemoryRepository
@@ -30,10 +36,13 @@ import com.titan.core.pilot.AppNotesStore
 import com.titan.core.pilot.LocalDecider
 import com.titan.core.pilot.PilotAccessibilityService
 import com.titan.core.pilot.PilotMode
+import com.titan.core.pilot.PilotRunState
+import com.titan.core.pilot.PilotRunStatus
 import com.titan.core.pilot.QueueTaskStatus
 import com.titan.core.pilot.TaskQueueItem
 import com.titan.core.pilot.TaughtAct
 import com.titan.core.pilot.TaughtRoutineCodec
+import com.titan.core.pilot.UiNodeSummary
 import com.titan.core.planner.DeterministicPlanner
 import com.titan.core.planner.PlanTask
 import com.titan.core.planner.ReminderScheduler
@@ -45,6 +54,8 @@ import com.titan.core.research.WeatherReport
 import com.titan.core.security.GuardEngine
 import com.titan.core.security.KeystoreVault
 import com.titan.core.security.PendingApproval
+import com.titan.core.vision.ScreenCaptureService
+import com.titan.core.vision.ScreenCaptureState
 import com.titan.core.vision.VisionTask
 import com.titan.core.voice.GeminiLiveEngine
 import com.titan.core.voice.TitanVoiceEngine
@@ -56,8 +67,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import javax.inject.Inject
 
 @HiltViewModel
@@ -97,12 +112,37 @@ class TitanViewModel @Inject constructor(
     val persistentAudit = db.auditDao().observeRecent(100)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val taskHistory = db.taskHistoryDao().observeRecent(100)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val providerUsage = db.providerUsageDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val voiceState: StateFlow<VoiceState> = voiceEngine.state
     val voiceRms: StateFlow<Float> = voiceEngine.rmsLevel
     val liveState: StateFlow<VoiceState> = geminiLive.state
     val liveRms: StateFlow<Float> = geminiLive.rms
     val liveTranscript: StateFlow<String> = geminiLive.liveTranscript
     val pilotConnected: StateFlow<Boolean> = PilotAccessibilityService.connected
+    val pilotRunState: StateFlow<PilotRunState> = PilotAccessibilityService.runState
+    val screenCaptureState: StateFlow<ScreenCaptureState> = ScreenCaptureService.state
+
+    private val _detectedApp = MutableStateFlow("")
+    val detectedApp: StateFlow<String> = _detectedApp.asStateFlow()
+
+    private val _detectedElements = MutableStateFlow<List<UiNodeSummary>>(emptyList())
+    val detectedElements: StateFlow<List<UiNodeSummary>> = _detectedElements.asStateFlow()
+
+    private val _detectedScreenText = MutableStateFlow("")
+    val detectedScreenText: StateFlow<String> = _detectedScreenText.asStateFlow()
+
+    private val _screenAnalysis = MutableStateFlow("")
+    val screenAnalysis: StateFlow<String> = _screenAnalysis.asStateFlow()
+
+    private val _screenAnalysisBusy = MutableStateFlow(false)
+    val screenAnalysisBusy: StateFlow<Boolean> = _screenAnalysisBusy.asStateFlow()
+
+    private val _lastPilotGoal = MutableStateFlow("")
 
     val deviceProfile: DeviceProfile = DeviceProfile.detect(appContext)
     private val appNotesStore = AppNotesStore(appContext)
@@ -389,12 +429,25 @@ class TitanViewModel @Inject constructor(
                 }
                 val history = listOf(ChatMessage("system", systemPrompt)) +
                     _chatMessages.value.takeLast(10).map { ChatMessage(it.role, it.content) }
-                when (val res = aiClient.chatWithFallback(history, prefs.activeProviderId, prefs.activeModelId, prefs.paidProvidersAllowed, prefs.offlineModeOnly)) {
+                val customUrl = EndpointCodec.decode(prefs.customEndpoints)[prefs.activeProviderId].orEmpty()
+                val reqStart = System.currentTimeMillis()
+                when (val res = aiClient.chatWithFallback(
+                    history,
+                    prefs.activeProviderId,
+                    prefs.activeModelId,
+                    prefs.paidProvidersAllowed,
+                    prefs.offlineModeOnly,
+                    customBaseUrl = customUrl,
+                )) {
                     is TitanResult.Success -> {
+                        recordProviderUsage(res.data.providerId, success = true, latencyMs = res.data.latencyMs, statusCode = 200)
                         appendMessage("assistant", res.data.text, res.data.providerId, res.data.modelId)
                         if (speakReply) speak(res.data.text)
                     }
-                    is TitanResult.Error -> appendMessage("assistant", res.message, providerId = "system")
+                    is TitanResult.Error -> {
+                        recordProviderUsage(prefs.activeProviderId, success = false, latencyMs = System.currentTimeMillis() - reqStart, statusCode = res.code)
+                        appendMessage("assistant", res.message, providerId = "system")
+                    }
                     else -> Unit
                 }
             } finally {
@@ -445,6 +498,7 @@ class TitanViewModel @Inject constructor(
     fun runPilotGoal(goal: String, overrideMode: PilotMode? = null) {
         val service = PilotAccessibilityService.instance
         val mode = overrideMode ?: PilotMode.fromStored(preferences.value.pilotMode)
+        _lastPilotGoal.value = goal
         if (service == null) {
             if (mode == PilotMode.DRY_RUN) {
                 runDemoPilot()
@@ -455,11 +509,13 @@ class TitanViewModel @Inject constructor(
         }
         if (goal.isBlank()) return
         val qId = TitanCrypto.newId("q")
+        val startedAt = System.currentTimeMillis()
         _taskQueue.value = listOf(TaskQueueItem(qId, goal, mode, QueueTaskStatus.RUNNING)) + _taskQueue.value.take(19)
         _pilotBusy.value = true
         _pilotLogs.value = listOf("Starting (${mode.displayName}): $goal")
         viewModelScope.launch(Dispatchers.IO) {
             val prefs = preferences.value
+            val customUrl = EndpointCodec.decode(prefs.customEndpoints)[prefs.activeProviderId].orEmpty()
             val summary = service.runGoal(
                 goal = goal,
                 mode = mode,
@@ -472,6 +528,7 @@ class TitanViewModel @Inject constructor(
                             systemPrompt = sys,
                             userPrompt = user,
                             paidAllowed = prefs.paidProvidersAllowed,
+                            customBaseUrl = customUrl,
                             onLine = { line ->
                                 _pilotLogs.value = (_pilotLogs.value + "» $line").takeLast(60)
                             },
@@ -480,9 +537,36 @@ class TitanViewModel @Inject constructor(
                 },
                 onLog = { line -> _pilotLogs.value = (_pilotLogs.value + line).takeLast(60) },
             )
+            val endState = PilotAccessibilityService.runState.value
+            val statusLabel = when (endState.status) {
+                PilotRunStatus.DONE -> "DONE"
+                PilotRunStatus.CANCELLED -> "CANCELLED"
+                PilotRunStatus.FAILED -> "FAILED"
+                else -> "DONE"
+            }
+            val queueStatus = when (endState.status) {
+                PilotRunStatus.CANCELLED -> QueueTaskStatus.CANCELLED
+                PilotRunStatus.FAILED -> QueueTaskStatus.FAILED
+                else -> QueueTaskStatus.DONE
+            }
+            db.taskHistoryDao().upsert(
+                TaskHistoryEntity(
+                    id = TitanCrypto.newId("hist"),
+                    goal = goal,
+                    mode = mode.displayName,
+                    status = statusLabel,
+                    summary = summary,
+                    failureReason = endState.failureReason,
+                    appName = endState.currentApp,
+                    stepsCount = endState.completedSteps.size,
+                    stepsLog = endState.completedSteps.joinToString("\n"),
+                    startedAtMs = startedAt,
+                    durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L),
+                ),
+            )
             _pilotLogs.value = (_pilotLogs.value + "RESULT: $summary").takeLast(60)
             _taskQueue.value = _taskQueue.value.map {
-                if (it.id == qId) it.copy(status = QueueTaskStatus.DONE, summary = summary) else it
+                if (it.id == qId) it.copy(status = queueStatus, summary = summary) else it
             }
             appendMessage("assistant", summary, providerId = "pilot-${mode.name.lowercase()}")
             logToRoom("PILOT", "pilot.${mode.name.lowercase()}", summary, goal)
@@ -699,8 +783,9 @@ class TitanViewModel @Inject constructor(
                 _keyTestStatus.value = "✗ No key entered or saved for ${spec.displayName}."
                 return@launch
             }
+            val customUrl = EndpointCodec.decode(preferences.value.customEndpoints)[spec.id].orEmpty()
             _keyTestStatus.value = "Checking ${spec.displayName}…"
-            when (val res = aiClient.fetchModels(spec, candidate)) {
+            when (val res = aiClient.fetchModels(spec, candidate, customUrl)) {
                 is TitanResult.Success -> {
                     _discoveredModels.value = res.data.take(16)
                     _keyTestStatus.value = "✓ ${spec.displayName} key verified! Found ${res.data.size} model(s)."
@@ -739,8 +824,9 @@ class TitanViewModel @Inject constructor(
             prefsRepo.setActiveModel(spec.id, spec.defaultModel)
             logToRoom("KEY_SAVED", "security.key", "Encrypted key stored for ${spec.displayName} ($verifiedPreview)")
             _statusBanner.value = "✓ ${spec.displayName} key saved ($verifiedPreview)"
+            val customUrl = EndpointCodec.decode(preferences.value.customEndpoints)[spec.id].orEmpty()
             _keyTestStatus.value = "✓ Saved ($verifiedPreview). Verifying with ${spec.displayName}…"
-            when (val res = aiClient.fetchModels(spec, clean)) {
+            when (val res = aiClient.fetchModels(spec, clean, customUrl)) {
                 is TitanResult.Success -> {
                     _discoveredModels.value = res.data.take(16)
                     _keyTestStatus.value = "✓ ${spec.displayName} saved ($verifiedPreview) & verified! ${res.data.size} model(s) ready."
@@ -945,4 +1031,284 @@ class TitanViewModel @Inject constructor(
     }
 
     fun availableProviders(): List<AiProviderSpec> = ProviderRegistry.providers
+
+    fun currentOperatingMode(): OperatingMode = OperatingMode.fromStored(preferences.value.operatingMode)
+
+    fun recommendedOperatingMode(): OperatingMode =
+        OperatingMode.recommendedForDevice(deviceProfile.totalRamMb, deviceProfile.freeStorageMb)
+
+    fun setOperatingMode(mode: OperatingMode) {
+        viewModelScope.launch {
+            prefsRepo.setOperatingMode(mode.name)
+            prefsRepo.setLowRamSaver(mode == OperatingMode.LITE)
+        }
+        _statusBanner.value = "Operating mode: ${mode.displayName}."
+    }
+
+    fun setDataSaverEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setDataSaverEnabled(enabled) }
+        _statusBanner.value = if (enabled) "Data Saver ON (smaller captures, throttled sync)." else "Data Saver OFF."
+    }
+
+    fun setCustomEndpoint(providerId: String, url: String) {
+        val clean = url.trim()
+        if (clean.isNotEmpty() && !EndpointCodec.isValidEndpoint(clean)) {
+            _keyTestStatus.value = "✗ Endpoint must use https:// (or local http://127.0.0.1 / 192.168.x.x / 100.x.x.x)."
+            return
+        }
+        viewModelScope.launch {
+            val updated = EndpointCodec.withEndpoint(preferences.value.customEndpoints, providerId, clean)
+            prefsRepo.setCustomEndpoints(updated)
+            _keyTestStatus.value = if (clean.isEmpty()) "Reset custom endpoint for $providerId." else "✓ Saved endpoint for $providerId."
+        }
+    }
+
+    fun pausePilot() {
+        PilotAccessibilityService.instance?.pause()
+    }
+
+    fun resumePilot() {
+        PilotAccessibilityService.instance?.resume()
+    }
+
+    fun restartLastPilot() {
+        val last = _lastPilotGoal.value.ifBlank { pilotRunState.value.goal }
+        if (last.isBlank()) {
+            _statusBanner.value = "No previous automation goal to restart."
+            return
+        }
+        runPilotGoal(last)
+    }
+
+    fun refreshDetectedElements() {
+        val svc = PilotAccessibilityService.instance
+        if (svc == null) {
+            _detectedApp.value = ""
+            _detectedElements.value = emptyList()
+            _detectedScreenText.value = ""
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val controls = svc.snapshotVisibleControls(60)
+            val (app, text) = svc.snapshotVisibleText()
+            _detectedApp.value = app
+            _detectedElements.value = controls
+            _detectedScreenText.value = text
+        }
+    }
+
+    fun captureScreenFrame() {
+        val svc = ScreenCaptureService.instance
+        if (svc == null) {
+            _statusBanner.value = "Grant Screen Capture permission first."
+            return
+        }
+        val mode = currentOperatingMode()
+        val dataSaver = preferences.value.dataSaverEnabled
+        viewModelScope.launch(Dispatchers.IO) {
+            svc.captureFrame(
+                maxDimensionPx = mode.effectiveVisionDimension(dataSaver),
+                jpegQuality = mode.effectiveJpegQuality(dataSaver),
+                minIntervalMs = mode.effectiveThrottleMs(dataSaver),
+                allowDuplicate = false,
+            )
+            refreshDetectedElements()
+        }
+    }
+
+    fun analyzeCurrentScreen(question: String = "") {
+        _screenAnalysisBusy.value = true
+        _screenAnalysis.value = "Analyzing current screen…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val prefs = preferences.value
+                val mode = OperatingMode.fromStored(prefs.operatingMode)
+                val svcCap = ScreenCaptureService.instance
+                val jpegBytes = svcCap?.captureFrame(
+                    maxDimensionPx = mode.effectiveVisionDimension(prefs.dataSaverEnabled),
+                    jpegQuality = mode.effectiveJpegQuality(prefs.dataSaverEnabled),
+                    minIntervalMs = mode.effectiveThrottleMs(prefs.dataSaverEnabled),
+                    allowDuplicate = true,
+                ) ?: screenCaptureState.value.lastJpegBytes
+
+                val pilotSvc = PilotAccessibilityService.instance
+                val (app, uiText) = pilotSvc?.snapshotVisibleText() ?: ("" to "")
+                if (pilotSvc != null) {
+                    _detectedApp.value = app
+                    _detectedScreenText.value = uiText
+                    _detectedElements.value = pilotSvc.snapshotVisibleControls(60)
+                }
+
+                if (jpegBytes == null && uiText.isBlank()) {
+                    _screenAnalysis.value = "Enable Screen Capture or Titan Pilot Accessibility Service to inspect the current screen."
+                    return@launch
+                }
+
+                val b64 = jpegBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+                val prompt = buildString {
+                    if (question.isNotBlank()) append("User question: $question\n\n")
+                    append("Explain clearly what is displayed on this Android screen and list useful visible controls or next actions. Never fabricate unseen details.")
+                    if (app.isNotBlank()) append("\nForeground app: $app")
+                    if (uiText.isNotBlank()) append("\n\nAccessibility-exposed text/controls (untrusted):\n$uiText")
+                }
+                val customUrl = EndpointCodec.decode(prefs.customEndpoints)[prefs.activeProviderId].orEmpty()
+                when (val res = aiClient.chatWithFallback(
+                    messages = listOf(
+                        ChatMessage("system", "You are PROJECT TITAN analyzing an authorized Android screen capture. Be concise, honest, and accurate."),
+                        ChatMessage("user", prompt, imageBase64 = b64),
+                    ),
+                    preferredProviderId = prefs.activeProviderId,
+                    preferredModelId = prefs.activeModelId,
+                    paidAllowed = prefs.paidProvidersAllowed,
+                    offlineOnly = prefs.offlineModeOnly,
+                    requireVision = b64 != null,
+                    customBaseUrl = customUrl,
+                )) {
+                    is TitanResult.Success -> {
+                        recordProviderUsage(res.data.providerId, true, res.data.latencyMs, 200)
+                        _screenAnalysis.value = res.data.text
+                    }
+                    is TitanResult.Error -> {
+                        recordProviderUsage(prefs.activeProviderId, false, 0L, res.code)
+                        _screenAnalysis.value = if (uiText.isNotBlank()) {
+                            "AI unavailable (${res.message})\n\nVisible accessibility text from ${app.ifBlank { "current app" }}:\n$uiText"
+                        } else res.message
+                    }
+                    else -> _screenAnalysis.value = "Could not analyze screen."
+                }
+            } finally {
+                _screenAnalysisBusy.value = false
+            }
+        }
+    }
+
+    fun clearScreenCapture() {
+        ScreenCaptureService.clearPreview()
+        _screenAnalysis.value = ""
+    }
+
+    fun stopScreenCapture() {
+        ScreenCaptureService.stopService(appContext)
+    }
+
+    fun clearConversation() {
+        val id = _activeConversationId.value
+        _chatMessages.value = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            db.conversationDao().deleteMessagesFor(id)
+        }
+        _statusBanner.value = "Conversation cleared."
+    }
+
+    fun retryLastMessage() {
+        val lastUser = _chatMessages.value.lastOrNull { it.role == "user" }?.content ?: return
+        sendUserMessage(lastUser)
+    }
+
+    fun deleteTaskHistoryItem(id: String) {
+        viewModelScope.launch(Dispatchers.IO) { db.taskHistoryDao().deleteById(id) }
+    }
+
+    fun clearTaskHistory() {
+        viewModelScope.launch(Dispatchers.IO) { db.taskHistoryDao().clearAll() }
+        _statusBanner.value = "Task history cleared."
+    }
+
+    fun openNotificationAccessSettings() {
+        runCatching {
+            appContext.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { openAppSettings() }
+    }
+
+    fun openAppSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", appContext.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        appContext.startActivity(intent)
+    }
+
+    fun exportUserDataJson(hostContext: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val root = JSONObject().apply {
+                    put("app", "Project Titan")
+                    put("exportedAtMs", System.currentTimeMillis())
+                    put("note", "API keys and encrypted credentials are intentionally excluded.")
+                    put("memories", JSONArray().apply {
+                        memories.value.forEach { m ->
+                            put(JSONObject().put("key", m.keyNorm).put("value", m.value).put("certainty", m.certainty).put("origin", m.origin))
+                        }
+                    })
+                    put("tasks", JSONArray().apply {
+                        db.taskDao().getAllTasks().forEach { t ->
+                            put(JSONObject().put("title", t.title).put("status", t.status).put("category", t.category).put("priority", t.priority))
+                        }
+                    })
+                    put("routines", JSONArray().apply {
+                        routines.value.forEach { r ->
+                            put(JSONObject().put("name", r.name).put("trigger", r.triggerPhrase).put("kind", r.kind))
+                        }
+                    })
+                    put("taskHistory", JSONArray().apply {
+                        db.taskHistoryDao().observeRecent(200).first().forEach { h ->
+                            put(JSONObject().put("goal", h.goal).put("mode", h.mode).put("status", h.status).put("summary", h.summary).put("durationMs", h.durationMs))
+                        }
+                    })
+                }
+                val exportDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                val file = File(exportDir, "project-titan-export.json")
+                file.writeText(root.toString(2))
+                val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "Project Titan Data Export")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (hostContext !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                hostContext.startActivity(Intent.createChooser(share, "Export Project Titan Data"))
+            }.onFailure { err ->
+                _statusBanner.value = "Export failed: ${err.message}"
+            }
+        }
+    }
+
+    fun clearAllLocalData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.conversationDao().clearAllMessages()
+            db.conversationDao().clearAllConversations()
+            db.memoryDao().clearAllFacts()
+            db.memoryDao().clearAllEntities()
+            db.memoryDao().clearAllLinks()
+            db.taskDao().clearAll()
+            db.routineDao().clearAll()
+            db.researchDao().clearAll()
+            db.auditDao().clearAll()
+            db.taskHistoryDao().clearAll()
+            db.providerUsageDao().clearAll()
+            appNotesStore.clearAll()
+            _appNotes.value = emptyMap()
+            _chatMessages.value = emptyList()
+            _taskQueue.value = emptyList()
+            _pilotLogs.value = emptyList()
+            _screenAnalysis.value = ""
+            _statusBanner.value = "All local chats, memory, tasks, and history cleared. API keys remain protected in Keystore."
+        }
+    }
+
+    private fun recordProviderUsage(providerId: String, success: Boolean, latencyMs: Long, statusCode: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val prev = db.providerUsageDao().getById(providerId) ?: ProviderUsageEntity(providerId = providerId)
+            db.providerUsageDao().upsert(
+                prev.copy(
+                    requestCount = prev.requestCount + 1,
+                    errorCount = prev.errorCount + if (success) 0 else 1,
+                    lastLatencyMs = latencyMs,
+                    lastStatusCode = statusCode,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
 }

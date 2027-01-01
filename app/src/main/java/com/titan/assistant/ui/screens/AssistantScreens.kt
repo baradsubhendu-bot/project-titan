@@ -46,32 +46,101 @@ import com.titan.core.voice.VoiceState
 import java.io.ByteArrayOutputStream
 
 @Composable
-fun ChatScreen(vm: TitanViewModel) {
+fun ChatScreen(vm: TitanViewModel, onNavigate: (String) -> Unit = {}) {
+    val context = LocalContext.current
     val messages by vm.chatMessages.collectAsState()
+    val isThinking by vm.isThinking.collectAsState()
+    val pilotBusy by vm.pilotBusy.collectAsState()
+    val runState by vm.pilotRunState.collectAsState()
+    val prefs by vm.preferences.collectAsState()
     var input by remember { mutableStateOf("") }
+    val fmt = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()) }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) {
+            vm.voiceEngine.startListening(
+                localeTag = prefs.voiceLanguage,
+                onResult = { spoken -> vm.sendUserMessage(spoken, speakReply = true) },
+                onError = {},
+            )
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-        Text("AI Chat", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
-        Spacer(Modifier.height(8.dp))
-        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(messages, key = { it.id }) { msg ->
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        if (msg.role == "user") "You" else "Titan${msg.providerId?.let { " · $it" }.orEmpty()}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (msg.role == "user") TitanColors.IndigoAccent else TitanColors.CyanGlow,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(msg.content, style = MaterialTheme.typography.bodyMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("AI Chat", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isThinking || pilotBusy) {
+                    OutlinedButton(onClick = { vm.triggerEmergencyStop() }) { Text("Stop") }
+                }
+                OutlinedButton(onClick = { vm.clearConversation() }) { Text("Clear") }
+            }
+        }
+        if (pilotBusy || runState.goal.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Task: ${runState.status.name}", style = MaterialTheme.typography.labelMedium, color = TitanColors.CyanGlow)
+                        Text(runState.currentAction.ifBlank { runState.goal }, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    OutlinedButton(onClick = { onNavigate("live_automation") }) { Text("Open") }
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(messages, key = { it.id }) { msg ->
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (msg.role == "user") "You" else "Titan${msg.providerId?.let { " · $it" }.orEmpty()}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (msg.role == "user") TitanColors.IndigoAccent else TitanColors.CyanGlow,
+                        )
+                        Text(fmt.format(java.util.Date(msg.createdAtMs)), style = MaterialTheme.typography.labelMedium, color = TitanColors.TextSecondary)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(msg.content, style = MaterialTheme.typography.bodyMedium)
+                    if (msg.role != "user") {
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Titan", msg.content))
+                            }) { Text("Copy") }
+                            OutlinedButton(onClick = { vm.retryLastMessage() }) { Text("Retry") }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = {
+                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (!granted) micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                else vm.voiceEngine.startListening(
+                    localeTag = prefs.voiceLanguage,
+                    onResult = { spoken -> vm.sendUserMessage(spoken, speakReply = true) },
+                    onError = {},
+                )
+            }) { Text("Mic") }
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text("battery, torch on, kal 5 baje remind me, weather in Pune…") },
+                placeholder = { Text("battery, torch on, open Chrome…") },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
             )

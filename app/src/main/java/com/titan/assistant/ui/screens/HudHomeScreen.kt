@@ -356,13 +356,14 @@ fun HudHomeScreen(
                     .clickable(onClick = onCoreTap),
                 contentAlignment = Alignment.Center,
             ) {
+                val opMode = com.titan.core.common.OperatingMode.fromStored(prefs.operatingMode)
                 TitanOrb(
                     state = effectiveState,
                     emergencyStopped = stopped,
                     size = 240.dp,
                     rms = effectiveRms,
-                    style = prefs.orbStyle,
-                    particleCount = if (prefs.lowRamSaver) 16 else vm.deviceProfile.orbParticleCount,
+                    style = if (opMode == com.titan.core.common.OperatingMode.LITE) "MINIMAL" else prefs.orbStyle,
+                    particleCount = minOf(opMode.orbParticleCount, if (prefs.lowRamSaver) 16 else 36),
                     deepFocus = prefs.deepFocusMode,
                 )
             }
@@ -830,9 +831,13 @@ private fun HubToolsTab(vm: TitanViewModel, onNavigate: (String) -> Unit, accent
     val memories by vm.memories.collectAsState()
     val notesCount by vm.appNotes.collectAsState()
     val tools = listOf(
+        ToolShortcut("live_automation", "Live Automation", Icons.Default.AutoAwesome),
+        ToolShortcut("screen_understanding", "Screen Vision", Icons.Default.CenterFocusStrong),
+        ToolShortcut("permissions", "Permissions", Icons.Default.Tune),
+        ToolShortcut("task_history", "Task History", Icons.Default.History),
         ToolShortcut("voice", "Voice + Live", Icons.Default.Mic),
         ToolShortcut("pilot", "Pilot & Teach", Icons.Default.TouchApp),
-        ToolShortcut("vision", "Vision AI", Icons.Default.CameraAlt),
+        ToolShortcut("vision", "Camera Vision", Icons.Default.CameraAlt),
         ToolShortcut("appnotes", "App Notes (${notesCount.size})", Icons.Default.NoteAlt),
         ToolShortcut("planner", "Planner", Icons.AutoMirrored.Filled.EventNote),
         ToolShortcut("tasks", "Tasks (${tasks.count { it.status != "DONE" }})", Icons.Default.TaskAlt),
@@ -846,6 +851,7 @@ private fun HubToolsTab(vm: TitanViewModel, onNavigate: (String) -> Unit, accent
         ToolShortcut("security", "Security", Icons.Default.Security),
         ToolShortcut("history", "Audit Log", Icons.Default.History),
         ToolShortcut("settings", "Settings", Icons.Default.Settings),
+        ToolShortcut("about", "About", Icons.Default.School),
     )
 
     LazyVerticalGrid(

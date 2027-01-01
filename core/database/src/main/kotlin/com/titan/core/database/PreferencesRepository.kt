@@ -40,6 +40,9 @@ data class TitanPreferences(
     val callMeName: String = "",
     val activeConversationId: String = "default",
     val floatingOrbEnabled: Boolean = true,
+    val operatingMode: String = "BALANCED",
+    val dataSaverEnabled: Boolean = false,
+    val customEndpoints: String = "",
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -71,6 +74,9 @@ class PreferencesRepository(private val context: Context) {
         val CALL_ME = stringPreferencesKey("call_me_name")
         val ACTIVE_CONV = stringPreferencesKey("active_conversation_id")
         val FLOATING_ORB = booleanPreferencesKey("floating_orb_enabled")
+        val OPERATING_MODE = stringPreferencesKey("operating_mode")
+        val DATA_SAVER = booleanPreferencesKey("data_saver_enabled")
+        val CUSTOM_ENDPOINTS = stringPreferencesKey("custom_endpoints")
     }
 
     val preferences: Flow<TitanPreferences> = context.titanPrefsStore.data.map { p ->
@@ -102,6 +108,9 @@ class PreferencesRepository(private val context: Context) {
             callMeName = p[Keys.CALL_ME] ?: "",
             activeConversationId = p[Keys.ACTIVE_CONV] ?: "default",
             floatingOrbEnabled = p[Keys.FLOATING_ORB] ?: true,
+            operatingMode = p[Keys.OPERATING_MODE] ?: "BALANCED",
+            dataSaverEnabled = p[Keys.DATA_SAVER] ?: false,
+            customEndpoints = p[Keys.CUSTOM_ENDPOINTS] ?: "",
         )
     }
 
@@ -133,4 +142,7 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setCallMeName(name: String) = context.titanPrefsStore.edit { it[Keys.CALL_ME] = name.trim() }
     suspend fun setActiveConversationId(id: String) = context.titanPrefsStore.edit { it[Keys.ACTIVE_CONV] = id }
     suspend fun setFloatingOrbEnabled(enabled: Boolean) = context.titanPrefsStore.edit { it[Keys.FLOATING_ORB] = enabled }
+    suspend fun setOperatingMode(mode: String) = context.titanPrefsStore.edit { it[Keys.OPERATING_MODE] = mode }
+    suspend fun setDataSaverEnabled(enabled: Boolean) = context.titanPrefsStore.edit { it[Keys.DATA_SAVER] = enabled }
+    suspend fun setCustomEndpoints(encoded: String) = context.titanPrefsStore.edit { it[Keys.CUSTOM_ENDPOINTS] = encoded }
 }

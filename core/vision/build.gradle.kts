@@ -17,8 +17,11 @@ android {
 dependencies {
     api(project(":core:common"))
     api(project(":core:security"))
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.kotlinx.coroutines.android)
     api(libs.androidx.camera.core)
     api(libs.androidx.camera.camera2)
     api(libs.androidx.camera.lifecycle)
     api(libs.androidx.camera.view)
+    testImplementation(libs.junit)
 }

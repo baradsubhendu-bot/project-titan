@@ -57,12 +57,15 @@ class TitanAiClient(
 
     suspend fun getApiKey(providerId: String): String? = vault.getSecret("api_key_$providerId")
 
-    suspend fun fetchModels(spec: AiProviderSpec, apiKey: String): TitanResult<List<String>> = withContext(Dispatchers.IO) {
+    suspend fun fetchModels(spec: AiProviderSpec, apiKey: String, baseOverride: String = ""): TitanResult<List<String>> = withContext(Dispatchers.IO) {
         if (spec.dialect == ApiDialect.LOCAL) {
             return@withContext TitanResult.Success(spec.suggestedModels)
         }
         try {
-            val base = spec.defaultBaseUrl.trimEnd('/')
+            val base = baseOverride.trim().ifBlank { spec.defaultBaseUrl }.trimEnd('/')
+            if (base.isBlank()) {
+                return@withContext TitanResult.Error("Enter a valid API endpoint URL for ${spec.displayName}.")
+            }
             val url = when (spec.dialect) {
                 ApiDialect.GEMINI -> "$base/models?key=${apiKey.trim()}"
                 ApiDialect.ANTHROPIC -> "$base/models?limit=50"
@@ -142,7 +145,7 @@ class TitanAiClient(
             val apiKey = if (spec.requiresApiKey) vault.getSecret("api_key_${spec.id}") else vault.getSecret("api_key_${spec.id}")
             if (spec.requiresApiKey && apiKey.isNullOrBlank()) continue
 
-            val baseOverride = if (spec.id == "ollama" || spec.id == "custom_openai") customBaseUrl.trim() else ""
+            val baseOverride = if (spec.id == preferredProviderId) customBaseUrl.trim() else ""
             val start = System.currentTimeMillis()
             val result = callProvider(spec, model, apiKey.orEmpty(), safeMessages, baseOverride)
             val latency = System.currentTimeMillis() - start
@@ -195,12 +198,13 @@ class TitanAiClient(
         systemPrompt: String,
         userPrompt: String,
         paidAllowed: Boolean,
+        customBaseUrl: String = "",
         onLine: (String) -> Unit,
     ): String? = withContext(Dispatchers.IO) {
         val spec = ProviderRegistry.byId(providerId)
-        val key = if (spec != null) getApiKey(spec.id) else null
-        if (spec != null && !key.isNullOrBlank() && (spec.dialect == ApiDialect.OPENAI_COMPATIBLE || spec.dialect == ApiDialect.GEMINI)) {
-            val baseUrl = spec.defaultBaseUrl.trimEnd('/')
+        val key = if (spec != null) getApiKey(spec.id)?.trim().orEmpty() else ""
+        if (spec != null && (!spec.requiresApiKey || key.isNotBlank()) && (spec.dialect == ApiDialect.OPENAI_COMPATIBLE || spec.dialect == ApiDialect.GEMINI)) {
+            val baseUrl = customBaseUrl.trim().ifBlank { spec.defaultBaseUrl }.trimEnd('/')
             val useModel = modelId.ifBlank { spec.defaultModel }
             val messages = listOf(ChatMessage("system", systemPrompt), ChatMessage("user", userPrompt))
             val req = runCatching {
@@ -219,7 +223,7 @@ class TitanAiClient(
                             .url("$baseUrl/chat/completions")
                             .post(json.toString().toRequestBody(jsonMedia))
                             .header("Content-Type", "application/json")
-                            .header("Authorization", "Bearer ${key.trim()}")
+                            .apply { if (key.isNotBlank()) header("Authorization", "Bearer $key") }
                             .build()
                     }
                     ApiDialect.GEMINI -> {
@@ -229,7 +233,7 @@ class TitanAiClient(
                             put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))))
                         }
                         Request.Builder()
-                            .url("$baseUrl/models/$clean:streamGenerateContent?alt=sse&key=${key.trim()}")
+                            .url("$baseUrl/models/$clean:streamGenerateContent?alt=sse&key=$key")
                             .post(json.toString().toRequestBody(jsonMedia))
                             .build()
                     }
@@ -262,7 +266,7 @@ class TitanAiClient(
             }
         }
         // Fallback to standard chatWithFallback
-        when (val r = pilotStep(providerId, modelId, systemPrompt, userPrompt, paidAllowed)) {
+        when (val r = pilotStep(providerId, modelId, systemPrompt, userPrompt, paidAllowed, customBaseUrl)) {
             is TitanResult.Success -> {
                 r.data.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach(onLine)
                 r.data.text

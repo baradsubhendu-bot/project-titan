@@ -25,6 +25,12 @@ interface ConversationDao {
 
     @Query("DELETE FROM messages WHERE conversationId = :id")
     suspend fun deleteMessagesFor(id: String)
+
+    @Query("DELETE FROM messages")
+    suspend fun clearAllMessages()
+
+    @Query("DELETE FROM conversations")
+    suspend fun clearAllConversations()
 }
 
 @Dao
@@ -92,6 +98,9 @@ interface TaskDao {
     @Query("DELETE FROM tasks WHERE id = :id")
     suspend fun deleteTask(id: String)
 
+    @Query("DELETE FROM tasks")
+    suspend fun clearAll()
+
     @Query("UPDATE tasks SET status = :status, updatedAtMs = :now WHERE id = :id")
     suspend fun setStatus(id: String, status: String, now: Long)
 
@@ -121,6 +130,9 @@ interface RoutineDao {
 
     @Query("DELETE FROM routines WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("DELETE FROM routines")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -133,6 +145,9 @@ interface ResearchDao {
 
     @Query("DELETE FROM research_items WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("DELETE FROM research_items")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -142,6 +157,9 @@ interface AuditDao {
 
     @Insert
     suspend fun append(entry: AuditLedgerEntity): Long
+
+    @Query("DELETE FROM audit_ledger")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -164,6 +182,27 @@ interface ProviderUsageDao {
     @Query("SELECT * FROM provider_usage")
     fun observeAll(): Flow<List<ProviderUsageEntity>>
 
+    @Query("SELECT * FROM provider_usage WHERE providerId = :providerId LIMIT 1")
+    suspend fun getById(providerId: String): ProviderUsageEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(usage: ProviderUsageEntity)
+
+    @Query("DELETE FROM provider_usage")
+    suspend fun clearAll()
+}
+
+@Dao
+interface TaskHistoryDao {
+    @Query("SELECT * FROM task_history ORDER BY startedAtMs DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 100): Flow<List<TaskHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: TaskHistoryEntity)
+
+    @Query("DELETE FROM task_history WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM task_history")
+    suspend fun clearAll()
 }

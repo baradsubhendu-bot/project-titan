@@ -32,9 +32,27 @@ import com.titan.assistant.viewmodel.TitanViewModel
 
 @Composable
 fun MemoryScreen(vm: TitanViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val facts by vm.memories.collectAsState()
     var query by remember { mutableStateOf("") }
     var newFact by remember { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    if (confirmClear) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear All Memories?") },
+            text = { Text("This deletes every saved local memory fact permanently.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { vm.clearAllMemories(); confirmClear = false }) {
+                    Text("Clear All", color = TitanColors.DangerRose)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+            },
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Memory Manager", style = MaterialTheme.typography.headlineMedium, color = TitanColors.CyanGlow)
@@ -58,7 +76,10 @@ fun MemoryScreen(vm: TitanViewModel) {
                 }
             }
         }
-        OutlinedButton(onClick = { vm.clearAllMemories() }, modifier = Modifier.fillMaxWidth()) { Text("Clear All Memories") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { vm.exportUserDataJson(context) }, modifier = Modifier.weight(1f)) { Text("Export Data (JSON)") }
+            OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.weight(1f)) { Text("Clear All") }
+        }
     }
 }
 

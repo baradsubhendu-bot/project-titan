@@ -147,3 +147,18 @@ data class ProviderUsageEntity(
     val lastStatusCode: Int = 0,
     val updatedAtMs: Long = 0L,
 )
+
+@Entity(tableName = "task_history", indices = [Index("startedAtMs")])
+data class TaskHistoryEntity(
+    @PrimaryKey val id: String,
+    val goal: String,
+    val mode: String,
+    val status: String, // DONE, FAILED, CANCELLED
+    val summary: String,
+    val failureReason: String = "",
+    val appName: String = "",
+    val stepsCount: Int = 0,
+    val stepsLog: String = "",
+    val startedAtMs: Long,
+    val durationMs: Long,
+)

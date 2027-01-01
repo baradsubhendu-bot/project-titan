@@ -44,6 +44,24 @@ data class UiNodeSummary(
     val isPassword: Boolean,
 )
 
+enum class PilotRunStatus { IDLE, RUNNING, PAUSED, DONE, FAILED, CANCELLED }
+
+data class PilotRunState(
+    val status: PilotRunStatus = PilotRunStatus.IDLE,
+    val goal: String = "",
+    val mode: PilotMode = PilotMode.DRIVE,
+    val currentApp: String = "",
+    val currentAction: String = "",
+    val explanation: String = "No active automation task.",
+    val completedSteps: List<String> = emptyList(),
+    val pendingSteps: List<String> = emptyList(),
+    val failedSteps: List<String> = emptyList(),
+    val totalSteps: Int = 0,
+    val startedAtMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val failureReason: String = "",
+)
+
 /**
  * Full-featured Android Accessibility Service for TITAN PILOT v4.0.
  * Real phone-control parity with OpenUltron PilotService.kt (Apache-2.0 / OpenPhoneUse MIT)
@@ -83,6 +101,7 @@ class PilotAccessibilityService : AccessibilityService() {
     @Volatile private var lastEventMs = 0L
     @Volatile private var stopReason = ""
     @Volatile private var running = false
+    @Volatile private var paused = false
     @Volatile private var learning = false
     @Volatile private var lastRecordedPkg = ""
     @Volatile private var floatingOrbWanted = true
@@ -188,13 +207,51 @@ class PilotAccessibilityService : AccessibilityService() {
 
     fun halt(reason: String = "Stopped by user.") {
         stopReason = reason
+        paused = false
         approvalQueue.offer(false)
         learning = false
         _isRecordingRoutine.value = false
         companion?.setState(OrbVisualState.STOPPED)
         companion?.hideCursorNow()
+        if (running) {
+            _runState.value = _runState.value.copy(
+                status = PilotRunStatus.CANCELLED,
+                currentAction = "Stopped",
+                explanation = reason,
+                failureReason = reason,
+            )
+        }
         mainHandler.postDelayed({ if (!running) companion?.setState(OrbVisualState.IDLE) }, 1400)
         if (!running) hideOverlay()
+    }
+
+    fun pause() {
+        if (!running || paused) return
+        paused = true
+        _runState.value = _runState.value.copy(
+            status = PilotRunStatus.PAUSED,
+            currentAction = "Paused by user",
+            explanation = "Tap Resume to continue or Stop to cancel.",
+        )
+        showOverlay("Paused — tap Resume in Live Automation", listOf("STOP"))
+    }
+
+    fun resume() {
+        if (!running || !paused) return
+        paused = false
+        _runState.value = _runState.value.copy(
+            status = PilotRunStatus.RUNNING,
+            currentAction = "Resuming…",
+            explanation = "Continuing multi-step automation.",
+        )
+    }
+
+    fun isPaused(): Boolean = paused
+
+    private fun waitIfPaused() {
+        while (paused && stopReason.isEmpty()) {
+            SystemClock.sleep(150)
+        }
     }
 
     /** Instant zero-AI phone navigation (works on Android 10 / vivo 1929 in <50ms). */
@@ -252,11 +309,27 @@ class PilotAccessibilityService : AccessibilityService() {
     ): String {
         if (!claimRun()) return "Pilot is already running. Press STOP first."
         val did = mutableListOf<String>()
+        val failed = mutableListOf<String>()
         val toggledLabels = mutableListOf<String>()
         val typedPairs = mutableListOf<Pair<String, String>>()
+        val startedAt = System.currentTimeMillis()
+        var currentAppLabel = ""
+        var failureReason = ""
+        var finalStatus = PilotRunStatus.DONE
         var lastKey = ""
         var repeats = 0
         var doubted = false
+
+        val maxRounds = if (mode == PilotMode.DRY_RUN) 4 else MAX_ROUNDS
+        _runState.value = PilotRunState(
+            status = PilotRunStatus.RUNNING,
+            goal = goal,
+            mode = mode,
+            currentAction = "Starting…",
+            explanation = "Preparing ${mode.displayName} plan for: $goal",
+            totalSteps = maxRounds,
+            startedAtMs = startedAt,
+        )
 
         val result = try {
             // Auto-open the first installed app mentioned in the request (OpenUltron PilotService.firstApp parity!)
@@ -266,19 +339,31 @@ class PilotAccessibilityService : AccessibilityService() {
                 ).map { it.loadLabel(packageManager).toString() }
                 PilotRules.firstApp(goal, installedLabels)?.let { app ->
                     showOverlay("Opening $app…", listOf("STOP"))
+                    currentAppLabel = app
+                    _runState.value = _runState.value.copy(
+                        currentApp = app,
+                        currentAction = "Opening $app",
+                        explanation = "Launching the requested app first.",
+                    )
                     val res = openApp(app)
                     val line = "open \"$app\" -> $res"
                     did.add(line)
                     onLog(line)
+                    _runState.value = _runState.value.copy(completedSteps = did.toList())
                     settleScreen()
                 }
             }
 
             var finalMessage: String? = null
-            val maxRounds = if (mode == PilotMode.DRY_RUN) 4 else MAX_ROUNDS
             rounds@ for (round in 1..maxRounds) {
                 ensureSafe()
                 showOverlay("${mode.displayName} · Step $round: reading screen…", listOf("STOP"))
+                _runState.value = _runState.value.copy(
+                    currentAction = "Step $round: Reading screen",
+                    explanation = "Inspecting visible accessibility elements safely.",
+                    completedSteps = did.toList(),
+                    failedSteps = failed.toList(),
+                )
                 var screen = readScreenWithRetry()
                 if (screen.items.isEmpty() && screen.pkg != packageName) {
                     throw PilotHalted(
@@ -289,6 +374,7 @@ class PilotAccessibilityService : AccessibilityService() {
                     )
                 }
                 val fgLabel = appLabel(screen.pkg)
+                currentAppLabel = fgLabel
                 val fgNotes = appNotes.entries.firstOrNull {
                     it.key.equals(screen.pkg, ignoreCase = true) ||
                         it.key.equals(fgLabel, ignoreCase = true) ||
@@ -299,11 +385,19 @@ class PilotAccessibilityService : AccessibilityService() {
                 } else ""
 
                 showOverlay("${mode.displayName} · Step $round: planning…", listOf("STOP"))
+                _runState.value = _runState.value.copy(
+                    currentApp = fgLabel,
+                    currentAction = "Step $round: Planning next action",
+                    explanation = "Analyzing $fgLabel controls with AI (${mode.displayName} mode).",
+                )
                 companion?.setState(if (mode == PilotMode.GUIDE) OrbVisualState.GUIDE else OrbVisualState.THINKING)
                 val userPrompt = "Mode: ${mode.displayName}\nRequest: $goal$notesBlock\n\nDone so far:\n" +
                     "${did.takeLast(12).joinToString("\n").ifBlank { "(nothing yet)" }}\n\nScreen now:\n${screen.text}"
                 val reply = askAi(PILOT_SYSTEM_PROMPT, userPrompt)
                     ?: throw PilotHalted("AI provider did not answer. Check your key in Settings → AI Keys.")
+
+                val plannedLines = reply.lines().map { it.trim() }.filter { PilotRules.parseCommand(it) != null }
+                _runState.value = _runState.value.copy(pendingSteps = plannedLines)
 
                 var acted = false
                 for (line in reply.lines()) {
@@ -322,8 +416,10 @@ class PilotAccessibilityService : AccessibilityService() {
                         }
                         doubted = true
                         val rej = "done -> NOT accepted by DoneProof: ${check.reason}"
+                        failed.add(rej)
                         did.add(rej)
                         onLog(rej)
+                        _runState.value = _runState.value.copy(failedSteps = failed.toList(), completedSteps = did.toList())
                         acted = true
                         break
                     }
@@ -332,10 +428,15 @@ class PilotAccessibilityService : AccessibilityService() {
                     lastKey = stepKey
                     if (repeats >= 3) throw PilotHalted("Tried '${line.trim().take(40)}' 3 times with no change. Stopping.")
 
+                    _runState.value = _runState.value.copy(
+                        currentAction = "Executing: ${line.trim().take(48)}",
+                        pendingSteps = plannedLines.dropWhile { it != line.trim() }.drop(1),
+                    )
                     val outcome = executeStepForMode(step, screen, mode, goal, toggledLabels, typedPairs)
                     val logLine = "[${mode.displayName}] ${line.trim().take(72)} -> $outcome"
                     did.add(logLine)
                     onLog(logLine)
+                    _runState.value = _runState.value.copy(completedSteps = did.toList())
                     acted = true
                     if (mode == PilotMode.DRY_RUN) {
                         SystemClock.sleep(550)
@@ -359,14 +460,44 @@ class PilotAccessibilityService : AccessibilityService() {
             }
             finalMessage ?: "Stopped after $maxRounds steps. Tell Titan if more steps remain."
         } catch (e: PilotHalted) {
-            e.message ?: "Stopped."
+            val msg = e.message ?: "Stopped."
+            failureReason = msg
+            finalStatus = if (stopReason.isNotEmpty()) PilotRunStatus.CANCELLED else PilotRunStatus.FAILED
+            failed.add(msg)
+            msg
         } catch (e: Exception) {
-            "Pilot hit an error and stopped safely: ${e.message}"
+            val msg = "Pilot hit an error and stopped safely: ${e.message}"
+            failureReason = msg
+            finalStatus = PilotRunStatus.FAILED
+            failed.add(msg)
+            msg
         } finally {
             running = false
+            paused = false
             companion?.setState(OrbVisualState.IDLE)
             hideHighlightRing()
         }
+
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+        _runState.value = PilotRunState(
+            status = finalStatus,
+            goal = goal,
+            mode = mode,
+            currentApp = currentAppLabel,
+            currentAction = when (finalStatus) {
+                PilotRunStatus.DONE -> "Completed"
+                PilotRunStatus.CANCELLED -> "Cancelled"
+                else -> "Stopped with issue"
+            },
+            explanation = result,
+            completedSteps = did.toList(),
+            pendingSteps = emptyList(),
+            failedSteps = failed.toList(),
+            totalSteps = maxOf(did.size, maxRounds),
+            startedAtMs = startedAt,
+            durationMs = elapsed,
+            failureReason = failureReason,
+        )
 
         showOverlay(result, null)
         mainHandler.postDelayed({ if (!running) hideOverlay() }, 5500)
@@ -498,11 +629,13 @@ class PilotAccessibilityService : AccessibilityService() {
     private fun claimRun(): Boolean = synchronized(this) {
         if (running) return false
         running = true
+        paused = false
         stopReason = ""
         true
     }
 
     private fun ensureSafe() {
+        waitIfPaused()
         if (stopReason.isNotEmpty()) throw PilotHalted(stopReason)
         val pm = getSystemService(PowerManager::class.java)
         val km = getSystemService(KeyguardManager::class.java)
@@ -520,8 +653,8 @@ class PilotAccessibilityService : AccessibilityService() {
         return readScreenOnce()
     }
 
-    private fun readScreenOnce(): ScreenSnapshot {
-        ensureSafe()
+    private fun readScreenOnce(ignoreStop: Boolean = false): ScreenSnapshot {
+        if (!ignoreStop) ensureSafe()
         val items = mutableListOf<NodeItem>()
         val sb = StringBuilder()
         val seen = mutableSetOf<String>()
@@ -941,9 +1074,9 @@ class PilotAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun snapshotVisibleControls(maxItems: Int = 60): List<UiNodeSummary> {
-        val screen = readScreenOnce()
-        return screen.items.take(maxItems).mapIndexed { i, item ->
+    fun snapshotVisibleControls(maxItems: Int = 60): List<UiNodeSummary> = runCatching {
+        val screen = readScreenOnce(ignoreStop = true)
+        screen.items.take(maxItems).mapIndexed { i, item ->
             UiNodeSummary(
                 index = i + 1,
                 label = PilotRules.redactScreenText(item.label),
@@ -954,7 +1087,13 @@ class PilotAccessibilityService : AccessibilityService() {
                 isPassword = item.node.isPassword,
             )
         }
-    }
+    }.getOrDefault(emptyList())
+
+    fun snapshotVisibleText(): Pair<String, String> = runCatching {
+        val screen = readScreenOnce(ignoreStop = true)
+        val app = if (screen.pkg.isNotBlank()) appLabel(screen.pkg) else ""
+        app to PilotRules.redactScreenText(screen.text)
+    }.getOrDefault("" to "")
 
     private fun appLabel(pkg: String): String = runCatching {
         packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
@@ -982,5 +1121,8 @@ Never type passwords, OTPs, or card numbers. Never report done until the screen 
 
         private val _connected = MutableStateFlow(false)
         val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+        private val _runState = MutableStateFlow(PilotRunState())
+        val runState: StateFlow<PilotRunState> = _runState.asStateFlow()
     }
 }

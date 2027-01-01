@@ -20,8 +20,9 @@ import androidx.room.RoomDatabase
         AuditLedgerEntity::class,
         PairedDeviceEntity::class,
         ProviderUsageEntity::class,
+        TaskHistoryEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class TitanDatabase : RoomDatabase() {
@@ -34,6 +35,7 @@ abstract class TitanDatabase : RoomDatabase() {
     abstract fun auditDao(): AuditDao
     abstract fun companionDao(): CompanionDao
     abstract fun providerUsageDao(): ProviderUsageDao
+    abstract fun taskHistoryDao(): TaskHistoryDao
 
     companion object {
         fun build(context: Context): TitanDatabase = Room.databaseBuilder(
